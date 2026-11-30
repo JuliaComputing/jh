@@ -318,7 +318,7 @@ func deviceFlow(server string) (*TokenResponse, error) {
 	authServer := authServerFor(server)
 	client := &http.Client{Timeout: 30 * time.Second}
 
-	dc, err := requestDeviceCode(client, fmt.Sprintf("https://%s/dex/device/code", authServer))
+	dc, err := requestDeviceCodeWithRetry(client, fmt.Sprintf("https://%s/dex/device/code", authServer), realClock{}, os.Stderr)
 	if err != nil {
 		return nil, err
 	}
@@ -337,8 +337,36 @@ func deviceFlow(server string) (*TokenResponse, error) {
 	return token, nil
 }
 
+// deviceCodeRetryDelays are the waits between device code attempts after the
+// endpoint is unavailable. They add up to about half a minute: long enough to
+// ride out a dex pod being rescheduled (a single-replica dex evicted by a node
+// drain is unreachable for ~30s), short enough that a dead server still fails
+// promptly.
+var deviceCodeRetryDelays = []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second}
+
+// errDeviceCodeUnavailable wraps requestDeviceCode failures that say nothing
+// about the request itself: no answer, or a server error without an OAuth
+// error body (a gateway's 502, say).
+var errDeviceCodeUnavailable = errors.New("device code endpoint unavailable")
+
+// requestDeviceCodeWithRetry is requestDeviceCode, retried with
+// deviceCodeRetryDelays while the endpoint is unavailable. Each retry is
+// announced on w.
+func requestDeviceCodeWithRetry(client *http.Client, deviceCodeURL string, clock pollClock, w io.Writer) (DeviceCodeResponse, error) {
+	for attempt := 0; ; attempt++ {
+		dc, err := requestDeviceCode(client, deviceCodeURL)
+		if err == nil || !errors.Is(err, errDeviceCodeUnavailable) || attempt == len(deviceCodeRetryDelays) {
+			return dc, err
+		}
+		delay := deviceCodeRetryDelays[attempt]
+		fmt.Fprintf(w, "%v; retrying in %s...\n", err, delay)
+		clock.Sleep(delay)
+	}
+}
+
 // requestDeviceCode starts a device authorization (RFC 8628 section 3.1) and
-// returns the server's answer, which must carry a device code.
+// returns the server's answer, which must carry a device code. Failures worth
+// retrying wrap errDeviceCodeUnavailable.
 func requestDeviceCode(client *http.Client, deviceCodeURL string) (DeviceCodeResponse, error) {
 	var dc DeviceCodeResponse
 	resp, err := client.PostForm(deviceCodeURL, url.Values{
@@ -347,12 +375,12 @@ func requestDeviceCode(client *http.Client, deviceCodeURL string) (DeviceCodeRes
 		"grant_type": {"urn:ietf:params:oauth:grant-type:device_code"},
 	})
 	if err != nil {
-		return dc, fmt.Errorf("failed to request device code: %w", err)
+		return dc, fmt.Errorf("failed to request device code: %w: %w", errDeviceCodeUnavailable, err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return dc, fmt.Errorf("failed to read device code response: %w", err)
+		return dc, fmt.Errorf("failed to read device code response: %w: %w", errDeviceCodeUnavailable, err)
 	}
 	if resp.StatusCode != http.StatusOK {
 		var oauthErr struct {
@@ -360,6 +388,9 @@ func requestDeviceCode(client *http.Client, deviceCodeURL string) (DeviceCodeRes
 		}
 		if json.Unmarshal(body, &oauthErr) == nil && oauthErr.Error != "" {
 			return dc, fmt.Errorf("device code request failed: %s", oauthErr.Error)
+		}
+		if resp.StatusCode >= 500 {
+			return dc, fmt.Errorf("device code request failed: %w: HTTP %d", errDeviceCodeUnavailable, resp.StatusCode)
 		}
 		return dc, fmt.Errorf("device code request failed: HTTP %d", resp.StatusCode)
 	}

@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -491,5 +492,87 @@ func TestDeviceCodePrompt(t *testing.T) {
 	bare := deviceCodePrompt(DeviceCodeResponse{VerificationURI: "https://a/device", UserCode: "ABCD"})
 	if !strings.Contains(bare, "https://a/device") || !strings.Contains(bare, "ABCD") {
 		t.Errorf("prompt without verification_uri_complete = %q", bare)
+	}
+}
+
+func TestRequestDeviceCodeWithRetryRidesOutGatewayErrors(t *testing.T) {
+	attempts := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		if attempts <= 2 {
+			w.WriteHeader(http.StatusBadGateway)
+			w.Write([]byte(`<html>502 Bad Gateway</html>`))
+			return
+		}
+		w.Write([]byte(`{"device_code":"dc","user_code":"ABCD","verification_uri":"https://a/device"}`))
+	}))
+	defer srv.Close()
+	clock := &fakeClock{now: time.Unix(0, 0)}
+	var out strings.Builder
+	dc, err := requestDeviceCodeWithRetry(srv.Client(), srv.URL, clock, &out)
+	if err != nil || dc.DeviceCode != "dc" {
+		t.Fatalf("got %+v, %v", dc, err)
+	}
+	if want := deviceCodeRetryDelays[:2]; !reflect.DeepEqual(clock.slept, want) {
+		t.Errorf("slept %v, want %v", clock.slept, want)
+	}
+	if got := strings.Count(out.String(), "retrying in"); got != 2 || !strings.Contains(out.String(), "HTTP 502") {
+		t.Errorf("retry notices = %q, want two mentioning HTTP 502", out.String())
+	}
+}
+
+func TestRequestDeviceCodeWithRetryGivesUp(t *testing.T) {
+	attempts := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	clock := &fakeClock{now: time.Unix(0, 0)}
+	_, err := requestDeviceCodeWithRetry(srv.Client(), srv.URL, clock, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "HTTP 503") || !errors.Is(err, errDeviceCodeUnavailable) {
+		t.Fatalf("err = %v, want the last HTTP 503", err)
+	}
+	if attempts != len(deviceCodeRetryDelays)+1 || !reflect.DeepEqual(clock.slept, deviceCodeRetryDelays) {
+		t.Errorf("%d attempts, slept %v; want %d attempts and every delay once", attempts, clock.slept, len(deviceCodeRetryDelays)+1)
+	}
+}
+
+func TestRequestDeviceCodeWithRetryRetriesUnreachableServer(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	deviceCodeURL := srv.URL
+	srv.Close()
+	clock := &fakeClock{now: time.Unix(0, 0)}
+	_, err := requestDeviceCodeWithRetry(http.DefaultClient, deviceCodeURL, clock, io.Discard)
+	if !errors.Is(err, errDeviceCodeUnavailable) || len(clock.slept) != len(deviceCodeRetryDelays) {
+		t.Errorf("err = %v after %d sleeps, want every retry used on a refused connection", err, len(clock.slept))
+	}
+}
+
+func TestRequestDeviceCodeWithRetryDoesNotRetryRequestErrors(t *testing.T) {
+	cases := map[string]struct {
+		status int
+		body   string
+	}{
+		"oauth error":        {400, `{"error":"invalid_client"}`},
+		"not found":          {404, `404 page not found`},
+		"server oauth error": {500, `{"error":"server_error"}`},
+		"ok without a code":  {200, `{}`},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			attempts := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				attempts++
+				w.WriteHeader(c.status)
+				w.Write([]byte(c.body))
+			}))
+			defer srv.Close()
+			clock := &fakeClock{now: time.Unix(0, 0)}
+			_, err := requestDeviceCodeWithRetry(srv.Client(), srv.URL, clock, io.Discard)
+			if err == nil || attempts != 1 || len(clock.slept) != 0 {
+				t.Errorf("err = %v after %d attempts, want one attempt and an error", err, attempts)
+			}
+		})
 	}
 }
