@@ -78,6 +78,18 @@ func TestIsTokenExpired(t *testing.T) {
 	if expired, err := isTokenExpired("garbage", 0); err == nil || !expired {
 		t.Errorf("isTokenExpired(garbage) = (%v, %v), want (true, error)", expired, err)
 	}
+
+	// A token expiring within the refresh margin is due for refreshing.
+	soon := makeJWT(t, JWTClaims{ExpiresAt: time.Now().Add(30 * time.Second).Unix()})
+	if expired, _ := isTokenExpired(soon, 0); expired {
+		t.Error("token expiring in 30s should not be expired yet")
+	}
+	if due, err := isTokenExpiringWithin(soon, 0, tokenRefreshMargin); err != nil || !due {
+		t.Errorf("isTokenExpiringWithin(30s, %s) = (%v, %v), want true", tokenRefreshMargin, due, err)
+	}
+	if due, _ := isTokenExpiringWithin(makeJWT(t, JWTClaims{ExpiresAt: future}), 0, tokenRefreshMargin); due {
+		t.Error("token expiring in an hour should not be due")
+	}
 }
 
 func TestFormatTokenInfo(t *testing.T) {

@@ -89,25 +89,37 @@ func decodeJWT(tokenString string) (*JWTClaims, error) {
 }
 
 func isTokenExpired(accessToken string, expiresIn int) (bool, error) {
+	return isTokenExpiringWithin(accessToken, expiresIn, 0)
+}
+
+// isTokenExpiringWithin reports whether the token has expired or will within
+// margin.
+func isTokenExpiringWithin(accessToken string, expiresIn int, margin time.Duration) (bool, error) {
 	claims, err := decodeJWT(accessToken)
 	if err != nil {
 		return true, err
 	}
+	deadline := time.Now().Add(margin).Unix()
 
 	// Check if token has expired based on JWT exp claim
 	if claims.ExpiresAt > 0 {
-		return time.Now().Unix() >= claims.ExpiresAt, nil
+		return deadline >= claims.ExpiresAt, nil
 	}
 
 	// Fallback: use issued at + expires_in if exp claim is not present
 	if claims.IssuedAt > 0 && expiresIn > 0 {
 		expiryTime := claims.IssuedAt + int64(expiresIn)
-		return time.Now().Unix() >= expiryTime, nil
+		return deadline >= expiryTime, nil
 	}
 
 	// If we can't determine expiry, assume it's expired for safety
 	return true, fmt.Errorf("unable to determine token expiry")
 }
+
+// tokenRefreshMargin is how long before its expiry a refreshable token is
+// refreshed, so that request latency or clock skew does not get a token the
+// server already considers expired.
+const tokenRefreshMargin = time.Minute
 
 // readStoredToken returns the token jh authenticates with: one set in the
 // environment (JULIAHUB_TOKEN / JULIAHUB_TOKEN_FILE) if any, else the login
@@ -534,16 +546,25 @@ func ensureValidToken() (*StoredToken, error) {
 	}
 
 	if !expired {
-		return storedToken, nil
+		// Refresh a refreshable token shortly before it expires.
+		if storedToken.RefreshToken == "" {
+			return storedToken, nil
+		}
+		if soon, _ := isTokenExpiringWithin(storedToken.AccessToken, storedToken.ExpiresIn, tokenRefreshMargin); !soon {
+			return storedToken, nil
+		}
 	}
 
-	// Token is expired, try to refresh
+	// Token is expired or about to, try to refresh
 	if storedToken.RefreshToken == "" {
 		return nil, errExpiredUnrefreshable(storedToken)
 	}
 
 	refreshedToken, err := refreshToken(storedToken)
 	if err != nil {
+		if !expired {
+			return storedToken, nil // still valid for a little while
+		}
 		return nil, fmt.Errorf("failed to refresh token: %w", err)
 	}
 

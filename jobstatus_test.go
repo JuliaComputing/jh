@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -209,8 +210,31 @@ func TestWaitForJob(t *testing.T) {
 		t.Errorf("403: err = %v", err)
 	}
 
-	// Persistent 5xx gives up after maxStatusPollFailures.
+	// An unknown job ends the wait at once.
 	calls := 0
+	_, err = waitForJob(func() (*JobInfo, error) {
+		calls++
+		return nil, fmt.Errorf("job 'jr-x' not found: %w", errJobNotFound)
+	}, time.Second, &fakeClock{}, nil)
+	if !errors.Is(err, errJobNotFound) || calls != 1 {
+		t.Errorf("not found: calls=%d err=%v", calls, err)
+	}
+
+	// A 401 (a token at its expiry boundary) is retried.
+	calls = 0
+	info, err = waitForJob(func() (*JobInfo, error) {
+		calls++
+		if calls == 1 {
+			return nil, &jobAPIError{Status: 401, Message: "expired"}
+		}
+		return &JobInfo{JobName: "jr-x", Status: "Completed"}, nil
+	}, time.Second, &fakeClock{}, nil)
+	if err != nil || info.Status != "Completed" || calls != 2 {
+		t.Errorf("401: calls=%d err=%v", calls, err)
+	}
+
+	// Persistent 5xx gives up after maxStatusPollFailures.
+	calls = 0
 	_, err = waitForJob(func() (*JobInfo, error) { calls++; return nil, &jobAPIError{Status: 500, Message: "boom"} }, time.Second, &fakeClock{}, nil)
 	if err == nil || calls != maxStatusPollFailures {
 		t.Errorf("5xx: calls=%d err=%v", calls, err)
@@ -361,11 +385,68 @@ func TestJobLogStreamerFollow(t *testing.T) {
 		t.Errorf("exit line: sawExit=%v slept=%v", s.sawExit, clock.slept)
 	}
 
+	// A log the service does not have yet (404) is an empty one while the
+	// job is provisioning.
+	log = &fakeLog{}
+	notYet := 3
+	fetch := func(q jobLogQuery) (*jobLogPage, error) {
+		if notYet > 0 {
+			notYet--
+			return nil, fmt.Errorf("no logs for job 'jr-x': not found: %w", errJobLogNotFound)
+		}
+		return log.fetch(q)
+	}
+	polls = 0
+	status = func() (string, error) {
+		polls++
+		if polls < 4 {
+			return "Submitted", nil
+		}
+		log.entries = logEntries("hi", "Julia exited with status = 0")
+		return "Completed", nil
+	}
+	b.Reset()
+	s = &jobLogStreamer{fetch: fetch, out: &b}
+	if err := s.follow(status, time.Second, &fakeClock{}); err != nil {
+		t.Fatal(err)
+	}
+	if b.String() != "hi\nJulia exited with status = 0\n" {
+		t.Errorf("provisioning: followed %q", b.String())
+	}
+
+	// Status failures while the log stays empty end the follow.
+	calls := 0
+	s = &jobLogStreamer{fetch: (&fakeLog{}).fetch, out: &b}
+	err := s.follow(func() (string, error) { calls++; return "", &jobAPIError{Status: 503, Message: "down"} }, time.Second, &fakeClock{})
+	if err == nil || calls != maxStatusPollFailures {
+		t.Errorf("status failures: calls=%d err=%v", calls, err)
+	}
+	calls = 0
+	err = s.follow(func() (string, error) { calls++; return "", &jobAPIError{Status: 403, Message: "no"} }, time.Second, &fakeClock{})
+	if err == nil || calls != 1 {
+		t.Errorf("status 403: calls=%d err=%v", calls, err)
+	}
+
 	// A job that failed to submit has no log: stop at once.
 	clock = &fakeClock{}
 	s = &jobLogStreamer{fetch: (&fakeLog{}).fetch, out: &b}
 	if err := s.follow(func() (string, error) { return "SubmitFailed", nil }, time.Second, clock); err != nil || len(clock.slept) != 0 {
 		t.Errorf("SubmitFailed: err=%v slept=%d", err, len(clock.slept))
+	}
+}
+
+func TestJobLogStreamerShortPages(t *testing.T) {
+	// A server that caps pages below jobLogPageSize: catchUp still reads the
+	// whole log.
+	log := &fakeLog{entries: logEntries("a", "b", "c", "d", "e")}
+	capped := func(q jobLogQuery) (*jobLogPage, error) {
+		q.N = min(q.N, 2)
+		return log.fetch(q)
+	}
+	var b strings.Builder
+	s := &jobLogStreamer{fetch: capped, out: &b}
+	if n, err := s.catchUp(); err != nil || n != 5 || b.String() != "a\nb\nc\nd\ne\n" {
+		t.Errorf("catchUp: n=%d err=%v out=%q", n, err, b.String())
 	}
 }
 

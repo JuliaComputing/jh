@@ -39,7 +39,7 @@ func TestSelectComputeNode(t *testing.T) {
 		{0, 33, "r6"},
 		{5, 16, "m6-big"},
 	} {
-		got, err := selectComputeNode(nodes, tc.cpu, tc.memory)
+		got, err := selectComputeNode(nodes, tc.cpu, tc.memory, false)
 		if err != nil || got.Node != tc.want {
 			t.Errorf("selectComputeNode(cpu=%d, memory=%d) = %q, %v; want %q", tc.cpu, tc.memory, got.Node, err, tc.want)
 		}
@@ -47,11 +47,39 @@ func TestSelectComputeNode(t *testing.T) {
 	if nodes[0].Node != "gpu1" {
 		t.Error("selectComputeNode reordered its argument")
 	}
-	if _, err := selectComputeNode(nodes, 16, 0); err == nil || !strings.Contains(err.Error(), "at least 16 vCPUs") {
+	if _, err := selectComputeNode(nodes, 16, 0, false); err == nil || !strings.Contains(err.Error(), "at least 16 vCPUs") {
 		t.Errorf("too big: err = %v", err)
 	}
-	if _, err := selectComputeNode(nodes[:1], 0, 0); err == nil {
+	if _, err := selectComputeNode(nodes[:1], 0, 0, false); err == nil {
 		t.Error("want an error when only GPU nodes exist")
+	}
+
+	// A GPU image: the GPU node with the fewest GPUs, then the smallest.
+	gpuNodes := append([]ComputeNode{
+		{Node: "gpu4", VCPUs: 2, Memory: 8, GPUCount: 4, HourlyPrice: 3},
+		{Node: "gpu1-big", VCPUs: 16, Memory: 64, GPUCount: 1, HourlyPrice: 2},
+	}, nodes...)
+	if got, err := selectComputeNode(gpuNodes, 0, 0, true); err != nil || got.Node != "gpu1" {
+		t.Errorf("gpu: got %q, %v", got.Node, err)
+	}
+	if got, err := selectComputeNode(gpuNodes, 4, 0, true); err != nil || got.Node != "gpu1-big" {
+		t.Errorf("gpu with 4 vCPUs: got %q, %v", got.Node, err)
+	}
+	if _, err := selectComputeNode(nodes[1:], 0, 0, true); err == nil || !strings.Contains(err.Error(), "no GPU node") {
+		t.Errorf("no GPU nodes: err = %v", err)
+	}
+}
+
+func TestComputeNodeFractionalMemory(t *testing.T) {
+	var nodes []ComputeNode
+	if err := json.Unmarshal([]byte(`[{"node":"tiny","vcpus":1,"memory":0.5,"gpu_count":0,"hourly_price":0.01},{"node":"m6","vcpus":2,"memory":8,"gpu_count":0,"hourly_price":0.1}]`), &nodes); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := selectComputeNode(nodes, 0, 1, false); err != nil || got.Node != "m6" {
+		t.Errorf("memory 1: got %q, %v", got.Node, err)
+	}
+	if s := nodeSummary(nodes[0]); s != "1 vCPU, 0.5 GB" {
+		t.Errorf("nodeSummary = %q", s)
 	}
 }
 
@@ -131,8 +159,42 @@ func TestResolveJobEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(env.Project) != "[deps]\n" || string(env.Manifest) != "# versioned\n" || string(env.Artifacts) != "# artifacts\n" {
+	// Julia's version is unknown: the unversioned manifest, which every
+	// version uses unless it has a versioned one of its own.
+	if string(env.Project) != "[deps]\n" || string(env.Manifest) != "# plain\n" || string(env.Artifacts) != "# artifacts\n" {
 		t.Errorf("unexpected environment: project=%q manifest=%q artifacts=%q", env.Project, env.Manifest, env.Artifacts)
+	}
+	if note := env.manifestNote(juliaVersion{}, false); !strings.Contains(note, "sending Manifest.toml") || !strings.Contains(note, "--image") {
+		t.Errorf("note = %q", note)
+	}
+	// Julia 1.11 uses its own manifest, 1.10 the unversioned one.
+	if err := env.selectManifest(juliaVersion{1, 11}, true); err != nil || string(env.Manifest) != "# versioned\n" {
+		t.Errorf("1.11: manifest=%q err=%v", env.Manifest, err)
+	}
+	if err := env.selectManifest(juliaVersion{1, 10}, true); err != nil || string(env.Manifest) != "# plain\n" {
+		t.Errorf("1.10: manifest=%q err=%v", env.Manifest, err)
+	}
+
+	// Only versioned manifests: the newest when the version is unknown, the
+	// matching one or none when it is known.
+	vdir := t.TempDir()
+	writeFiles(t, vdir, map[string]string{
+		"Project.toml":        "",
+		"Manifest-v1.10.toml": "# 1.10\n",
+		"Manifest-v1.12.toml": "# 1.12\n",
+	})
+	env, err = resolveJobEnvironment(vdir)
+	if err != nil || string(env.Manifest) != "# 1.12\n" {
+		t.Fatalf("versioned only: manifest=%q err=%v", env.Manifest, err)
+	}
+	if err := env.selectManifest(juliaVersion{1, 10}, true); err != nil || string(env.Manifest) != "# 1.10\n" {
+		t.Errorf("versioned only, 1.10: manifest=%q err=%v", env.Manifest, err)
+	}
+	if err := env.selectManifest(juliaVersion{1, 11}, true); err != nil || env.Manifest != nil || env.ManifestPath != "" {
+		t.Errorf("versioned only, 1.11: manifest=%q err=%v", env.Manifest, err)
+	}
+	if note := env.manifestNote(juliaVersion{1, 11}, true); !strings.Contains(note, "none is for Julia 1.11") {
+		t.Errorf("note = %q", note)
 	}
 
 	// A project file path works too.
@@ -154,6 +216,29 @@ func TestResolveJobEnvironment(t *testing.T) {
 
 	if _, err := resolveJobEnvironment(t.TempDir()); err == nil || !strings.Contains(err.Error(), "no Project.toml") {
 		t.Errorf("directory without a project: err = %v", err)
+	}
+}
+
+func TestImageJuliaVersion(t *testing.T) {
+	for _, tc := range []struct {
+		img  JobImage
+		want string
+	}{
+		{JobImage{Key: "julia", Tag: "1.10", DisplayName: "Julia 1.10"}, "1.10"},
+		{JobImage{Key: "julia", DisplayName: "Julia 1.12 (GPU)"}, "1.12"},
+		{JobImage{Key: "julia", Tag: "v1.11.3"}, "1.11"},
+		{JobImage{Key: "julia", Tag: "v26.5.0-1.10-v2"}, "1.10"},
+		{JobImage{Key: "julia", Tag: "v26.1.0"}, ""},
+		{JobImage{Key: "custom", DisplayName: "My image"}, ""},
+	} {
+		v, ok := imageJuliaVersion(tc.img)
+		got := ""
+		if ok {
+			got = v.String()
+		}
+		if got != tc.want {
+			t.Errorf("imageJuliaVersion(%+v) = %q, want %q", tc.img, got, tc.want)
+		}
 	}
 }
 
@@ -457,16 +542,82 @@ func TestBuildAppbundle(t *testing.T) {
 	if _, ok := files["appbundle/Project.toml"]; ok {
 		t.Error("a Project.toml was added next to JuliaProject.toml")
 	}
+	// A project without a manifest gets none: the job resolves its deps.
+	if _, ok := files["appbundle/Manifest.toml"]; ok {
+		t.Error("an empty Manifest.toml was added next to a user's JuliaProject.toml")
+	}
+}
+
+func TestBuildAppbundleEnvironment(t *testing.T) {
+	bundle := func(files map[string]string) map[string]string {
+		t.Helper()
+		dir := t.TempDir()
+		writeFiles(t, dir, files)
+		var buf bytes.Buffer
+		if err := buildAppbundle(dir, &buf, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		return readTar(t, buf.Bytes())
+	}
+	// A versioned manifest without a project: an empty project is added, the
+	// manifest kept, and no empty manifest added.
+	files := bundle(map[string]string{"run.jl": "", "Manifest-v1.11.toml": "# mine\n"})
+	if _, ok := files["appbundle/Project.toml"]; !ok {
+		t.Error("no Project.toml was added")
+	}
+	if _, ok := files["appbundle/Manifest.toml"]; ok {
+		t.Error("an empty Manifest.toml was added next to Manifest-v1.11.toml")
+	}
+	// A project with deps and no manifest is sent as it is.
+	files = bundle(map[string]string{"Project.toml": "[deps]\nCSV = \"336ed68f-0bac-5ca0-87d4-7b16caf5d00b\"\n"})
+	if _, ok := files["appbundle/Manifest.toml"]; ok || len(files) != 2 {
+		t.Errorf("project without manifest: bundle has %v", files)
+	}
+}
+
+func TestBuildAppbundleSymlinks(t *testing.T) {
+	real := t.TempDir()
+	writeFiles(t, real, map[string]string{"run.jl": "println(1)"})
+	if err := os.Symlink(filepath.Join(real, "missing"), filepath.Join(real, "dangling")); err != nil {
+		t.Skip("symlinks unsupported:", err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	var warn strings.Builder
+	if err := buildAppbundle(link, &buf, &warn); err != nil {
+		t.Fatal(err)
+	}
+	files := readTar(t, buf.Bytes())
+	if files["appbundle/run.jl"] != "println(1)" {
+		t.Errorf("bundle through a symlink has %v", files)
+	}
+	if _, ok := files["appbundle/dangling"]; ok || !strings.Contains(warn.String(), "dangling symlink") {
+		t.Errorf("dangling symlink: files=%v warn=%q", files, warn.String())
+	}
+	if rel := scriptInBundle(filepath.Join(real, "run.jl"), link); rel != "run.jl" {
+		t.Errorf("scriptInBundle through a symlink = %q", rel)
+	}
+
+	// Nothing to bundle is an error, not an empty bundle.
+	if err := buildAppbundle(t.TempDir(), io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "no files") {
+		t.Errorf("empty dir: err = %v", err)
+	}
 }
 
 func TestUploadAppbundle(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{"a.txt": "hello"})
-	bundle, err := createAppbundleFile(dir, io.Discard)
+	tmp, err := os.CreateTemp(t.TempDir(), "bundle-*.tar")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer os.Remove(bundle.Path)
+	bundle, err := writeAppbundleFile(tmp, dir, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	var uploaded []byte
 	var putAuth string

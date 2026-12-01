@@ -58,6 +58,10 @@ func isTerminalJobStatus(status string) bool {
 	return false
 }
 
+// errJobNotFound is returned (wrapped) for a job the server does not know, or
+// does not show the caller.
+var errJobNotFound = errors.New("job not found")
+
 // fetchJobInfo fetches a job's details. raw is the server's document as it was
 // sent, for --json.
 func fetchJobInfo(client *http.Client, baseURL, idToken, jobName string) (info *JobInfo, raw json.RawMessage, err error) {
@@ -65,7 +69,7 @@ func fetchJobInfo(client *http.Client, baseURL, idToken, jobName string) (info *
 	if err != nil {
 		var apiErr *jobAPIError
 		if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
-			return nil, nil, fmt.Errorf("job '%s' not found", jobName)
+			return nil, nil, fmt.Errorf("job '%s' not found: %w", jobName, errJobNotFound)
 		}
 		return nil, nil, err
 	}
@@ -317,21 +321,31 @@ func printJobList(w io.Writer, entries []jobListEntry) {
 	}
 }
 
+// isRetryableJobPollError reports an error a poll may retry: a network error,
+// a 5xx, or a 401 (a token rejected at its expiry boundary; the next request
+// gets a fresh one). Other answers, and an unknown job, are final.
+func isRetryableJobPollError(err error) bool {
+	if errors.Is(err, errJobNotFound) {
+		return false
+	}
+	var apiErr *jobAPIError
+	if errors.As(err, &apiErr) {
+		return apiErr.Status >= 500 || apiErr.Status == http.StatusUnauthorized
+	}
+	return true
+}
+
 // waitForJob polls a job's status every interval until it reaches a terminal
 // status. onChange is called with the first status and every change after it.
-// Network errors and 5xx answers are retried up to maxStatusPollFailures in a
-// row; other errors end the wait.
+// Retryable errors (isRetryableJobPollError) are retried up to
+// maxStatusPollFailures in a row; other errors end the wait.
 func waitForJob(get func() (*JobInfo, error), interval time.Duration, clock pollClock, onChange func(*JobInfo)) (*JobInfo, error) {
 	failures := 0
 	last := ""
 	for {
 		info, err := get()
 		if err != nil {
-			var apiErr *jobAPIError
-			if errors.As(err, &apiErr) && apiErr.Status < 500 {
-				return nil, err
-			}
-			if strings.Contains(err.Error(), "not found") {
+			if !isRetryableJobPollError(err) {
 				return nil, err
 			}
 			failures++
@@ -431,6 +445,10 @@ func decodeJobLogPage(body []byte) (*jobLogPage, error) {
 	return page, nil
 }
 
+// errJobLogNotFound is returned (wrapped) when the log service has no log for
+// a job: one that never ran, or, on some servers, one that has not started.
+var errJobLogNotFound = errors.New("no log")
+
 func fetchJobLogs(client *http.Client, baseURL, idToken, jobName string, q jobLogQuery) (*jobLogPage, error) {
 	params := url.Values{}
 	params.Set("log_out_type", "json")
@@ -451,7 +469,7 @@ func fetchJobLogs(client *http.Client, baseURL, idToken, jobName string, q jobLo
 	if err != nil {
 		var apiErr *jobAPIError
 		if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
-			return nil, fmt.Errorf("no logs for job '%s': %s", jobName, apiErr.Message)
+			return nil, fmt.Errorf("no logs for job '%s': %s: %w", jobName, apiErr.Message, errJobLogNotFound)
 		}
 		return nil, err
 	}
@@ -526,7 +544,9 @@ func (s *jobLogStreamer) tail(n int) error {
 }
 
 // catchUp prints every entry after the last one printed (from the start when
-// none was), and returns how many it printed.
+// none was), and returns how many it printed. It pages until a page is empty
+// or reaches the end marker, since the log service may send fewer entries
+// than asked for.
 func (s *jobLogStreamer) catchUp() (int, error) {
 	printed := 0
 	for {
@@ -537,7 +557,7 @@ func (s *jobLogStreamer) catchUp() (int, error) {
 		s.print(page.Entries)
 		printed += len(page.Entries)
 		s.atEnd = page.AtEnd
-		if page.AtEnd || len(page.Entries) < jobLogPageSize {
+		if page.AtEnd || len(page.Entries) == 0 {
 			return printed, nil
 		}
 	}
@@ -557,28 +577,43 @@ const jobLogExitPrefix = "Julia exited with status"
 
 // follow prints new entries every interval until the job has finished and
 // its log has been read to the end. status reports the job's current status.
+// A missing log (errJobLogNotFound) counts as an empty one: a job that has not
+// started may have none yet.
 func (s *jobLogStreamer) follow(status func() (string, error), interval time.Duration, clock pollClock) error {
 	emptyAfterEnd := 0
-	failures := 0
+	logFailures, statusFailures := 0, 0
 	for {
 		printed, err := s.catchUp()
+		if errors.Is(err, errJobLogNotFound) {
+			err = nil
+		}
 		if err != nil {
-			var apiErr *jobAPIError
-			if errors.As(err, &apiErr) && apiErr.Status < 500 {
+			if !isRetryableJobPollError(err) {
 				return err
 			}
-			failures++
-			if failures >= maxStatusPollFailures {
-				return fmt.Errorf("reading the job log failed %d times in a row: %w", failures, err)
+			logFailures++
+			if logFailures >= maxStatusPollFailures {
+				return fmt.Errorf("reading the job log failed %d times in a row: %w", logFailures, err)
 			}
 			clock.Sleep(interval)
 			continue
 		}
-		failures = 0
+		logFailures = 0
 		if s.atEnd {
 			return nil
 		}
 		st, err := status()
+		if err != nil {
+			if !isRetryableJobPollError(err) {
+				return err
+			}
+			statusFailures++
+			if statusFailures >= maxStatusPollFailures {
+				return fmt.Errorf("checking the job status failed %d times in a row: %w", statusFailures, err)
+			}
+		} else {
+			statusFailures = 0
+		}
 		if err == nil && st == "SubmitFailed" {
 			return nil // never ran, so it has no log
 		}
@@ -591,8 +626,10 @@ func (s *jobLogStreamer) follow(status func() (string, error), interval time.Dur
 			if s.sawExit {
 				// The runner may log a line or two after Julia's exit.
 				clock.Sleep(min(interval, time.Second))
-				_, err := s.catchUp()
-				return err
+				if _, err := s.catchUp(); err != nil && !errors.Is(err, errJobLogNotFound) {
+					return err
+				}
+				return nil
 			}
 			if emptyAfterEnd >= jobLogDrainPolls {
 				return nil
@@ -718,8 +755,11 @@ func watchJob(server, jobName string, follow, asJSON, timestamps bool) error {
 		if err := writeIndentedRaw(os.Stdout, raw); err != nil {
 			return err
 		}
-	case follow && info.Status != last:
-		fmt.Fprintf(os.Stderr, "%s %s %s\n", dim(time.Now().Format("15:04:05")), jobName, info.Status)
+	case follow:
+		// The log was the output; only a status not reported yet goes to stderr.
+		if info.Status != last {
+			onChange(info)
+		}
 	default:
 		printJobInfo(os.Stdout, info, time.Now())
 	}

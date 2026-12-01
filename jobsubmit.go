@@ -15,8 +15,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/signal"
 	"path"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -93,7 +96,7 @@ func jobAPIDo(client *http.Client, method, url, idToken, contentType string, bod
 type ComputeNode struct {
 	Node        string  `json:"node"`
 	VCPUs       int     `json:"vcpus"`
-	Memory      int     `json:"memory"`
+	Memory      float64 `json:"memory"`
 	GPUType     *string `json:"gpu_type"`
 	GPUCount    int     `json:"gpu_count"`
 	HourlyPrice float64 `json:"hourly_price"`
@@ -136,23 +139,36 @@ func sortComputeNodes(nodes []ComputeNode) {
 }
 
 // selectComputeNode is the node a job runs on when --node is not given: the
-// smallest CPU-only node with at least cpu vCPUs and memory GB (0: any).
-func selectComputeNode(nodes []ComputeNode, cpu, memory int) (ComputeNode, error) {
+// smallest CPU-only node (with gpu, the GPU node with the fewest GPUs, then
+// the smallest) with at least cpu vCPUs and memory GB (0: any).
+func selectComputeNode(nodes []ComputeNode, cpu, memory int, gpu bool) (ComputeNode, error) {
 	sorted := append([]ComputeNode(nil), nodes...)
 	sortComputeNodes(sorted)
+	if gpu {
+		sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].GPUCount < sorted[j].GPUCount })
+	}
 	for _, n := range sorted {
-		if n.GPUCount == 0 && n.VCPUs >= cpu && n.Memory >= memory {
+		if (n.GPUCount > 0) == gpu && n.VCPUs >= cpu && n.Memory >= float64(memory) {
 			return n, nil
 		}
 	}
-	if cpu > 0 || memory > 0 {
-		return ComputeNode{}, fmt.Errorf("no CPU-only node has at least %d vCPUs and %d GB of memory (see 'jh job nodes')", cpu, memory)
+	kind := "CPU-only"
+	if gpu {
+		kind = "GPU"
 	}
-	return ComputeNode{}, errors.New("this server offers no CPU-only node; choose one with --node (see 'jh job nodes')")
+	if cpu > 0 || memory > 0 {
+		return ComputeNode{}, fmt.Errorf("no %s node has at least %d vCPUs and %d GB of memory (see 'jh job nodes')", kind, cpu, memory)
+	}
+	return ComputeNode{}, fmt.Errorf("this server offers no %s node; choose one with --node (see 'jh job nodes')", kind)
+}
+
+// formatGB renders a memory size in GB without trailing zeros.
+func formatGB(gb float64) string {
+	return strconv.FormatFloat(gb, 'f', -1, 64) + " GB"
 }
 
 func nodeSummary(n ComputeNode) string {
-	s := fmt.Sprintf("%d vCPU, %d GB", n.VCPUs, n.Memory)
+	s := fmt.Sprintf("%d vCPU, %s", n.VCPUs, formatGB(n.Memory))
 	if n.GPUCount > 0 {
 		gpu := "GPU"
 		if n.GPUType != nil && *n.GPUType != "" {
@@ -183,7 +199,7 @@ func printComputeNodes(w io.Writer, nodes []ComputeNode) {
 				gpu += " " + *n.GPUType
 			}
 		}
-		fmt.Fprintln(w, pad(n.Node, nameWidth)+"  "+padLeft(strconv.Itoa(n.VCPUs), 5)+"  "+padLeft(strconv.Itoa(n.Memory)+" GB", 8)+"  "+pad(truncate(gpu, 16), 16)+"  "+padLeft(fmt.Sprintf("%.2f", n.HourlyPrice), 8))
+		fmt.Fprintln(w, pad(n.Node, nameWidth)+"  "+padLeft(strconv.Itoa(n.VCPUs), 5)+"  "+padLeft(formatGB(n.Memory), 8)+"  "+pad(truncate(gpu, 16), 16)+"  "+padLeft(fmt.Sprintf("%.2f", n.HourlyPrice), 8))
 	}
 }
 
@@ -238,6 +254,28 @@ func imageRef(img JobImage) string {
 }
 
 func isGPUImage(img JobImage) bool { return strings.HasSuffix(img.Type, "-gpu") }
+
+// juliaVersion is a Julia major.minor version.
+type juliaVersion struct{ Major, Minor int }
+
+func (v juliaVersion) String() string { return fmt.Sprintf("%d.%d", v.Major, v.Minor) }
+
+// juliaVersionRe finds a Julia 1.X version not part of a longer version
+// number: image tags such as "v26.5.0-1.10-v2" lead with the JuliaHub version.
+var juliaVersionRe = regexp.MustCompile(`(?:^|[^0-9.])(1)\.(\d+)(?:$|[^0-9])`)
+
+// imageJuliaVersion is the Julia version an image runs, from its display name
+// ("Julia 1.10") or else its tag; ok is false when neither names one.
+func imageJuliaVersion(img JobImage) (v juliaVersion, ok bool) {
+	for _, s := range []string{img.DisplayName, img.Tag} {
+		if m := juliaVersionRe.FindStringSubmatch(s); m != nil {
+			v.Major, _ = strconv.Atoi(m[1])
+			v.Minor, _ = strconv.Atoi(m[2])
+			return v, true
+		}
+	}
+	return v, false
+}
 
 // resolveJobImage finds the image --image names among a product's: KEY:TAG,
 // KEY (the image without a tag, the key's default), or a display name such
@@ -308,6 +346,67 @@ type jobEnvFiles struct {
 	Project       []byte
 	Manifest      []byte
 	Artifacts     []byte
+	// Manifests are every manifest in Dir, in findManifestCandidates' order;
+	// ManifestPath is the one sent (jobManifestFor).
+	Manifests []manifestCandidate
+}
+
+// jobManifestFor picks the manifest Julia v uses among cands (ordered by
+// findManifestCandidates): (Julia)Manifest-vX.Y.toml for its own X.Y, else
+// (Julia)Manifest.toml; versioned manifests for other versions are ignored,
+// so ok is false when only those exist. With the version unknown (known
+// false) the unversioned manifest is preferred, else the newest versioned one.
+func jobManifestFor(cands []manifestCandidate, v juliaVersion, known bool) (manifestCandidate, bool) {
+	for _, c := range cands {
+		if c.versioned && known && c.major == v.Major && c.minor == v.Minor {
+			return c, true
+		}
+	}
+	for _, c := range cands {
+		if !c.versioned {
+			return c, true
+		}
+	}
+	if !known && len(cands) > 0 {
+		return cands[0], true
+	}
+	return manifestCandidate{}, false
+}
+
+// selectManifest reads the manifest jobManifestFor picks for Julia v (known
+// false: unknown), or clears it when Julia v would use none.
+func (env *jobEnvFiles) selectManifest(v juliaVersion, known bool) error {
+	env.ManifestPath, env.Manifest = "", nil
+	c, ok := jobManifestFor(env.Manifests, v, known)
+	if !ok {
+		return nil
+	}
+	data, err := os.ReadFile(c.path)
+	if err != nil {
+		return fmt.Errorf("cannot read manifest: %w", err)
+	}
+	env.ManifestPath, env.Manifest = c.path, data
+	return nil
+}
+
+// manifestNote is a note for stderr when Dir holds several manifests, or only
+// ones for other Julia versions, naming the one sent; "" otherwise.
+func (env *jobEnvFiles) manifestNote(v juliaVersion, known bool) string {
+	if len(env.Manifests) == 0 || len(env.Manifests) == 1 && env.ManifestPath != "" {
+		return ""
+	}
+	names := make([]string, len(env.Manifests))
+	for i, c := range env.Manifests {
+		names[i] = c.name
+	}
+	note := fmt.Sprintf("Note: %s has %s; ", env.Dir, strings.Join(names, ", "))
+	switch {
+	case env.ManifestPath == "":
+		return note + fmt.Sprintf("none is for Julia %s, so none is sent and the job resolves the dependencies itself", v)
+	case known:
+		return note + fmt.Sprintf("sending %s, the one Julia %s uses", filepath.Base(env.ManifestPath), v)
+	}
+	return note + fmt.Sprintf("sending %s (pass --image to pick by the job's Julia version)", filepath.Base(env.ManifestPath))
 }
 
 // artifactsNames are the artifact file names Pkg recognizes, in precedence order.
@@ -337,17 +436,13 @@ func resolveJobEnvironment(projectArg string) (*jobEnvFiles, error) {
 		return nil, fmt.Errorf("cannot read project file: %w", err)
 	}
 
-	cands, err := findManifestCandidates(env.Dir)
-	if err != nil {
+	if env.Manifests, err = findManifestCandidates(env.Dir); err != nil {
 		return nil, err
 	}
-	if len(cands) > 0 {
-		// Pkg's precedence order; the job's Julia version is not known here,
-		// so a versioned manifest is taken as it is.
-		env.ManifestPath = cands[0].path
-		if env.Manifest, err = os.ReadFile(env.ManifestPath); err != nil {
-			return nil, fmt.Errorf("cannot read manifest: %w", err)
-		}
+	// The job's Julia version is not known yet; runJobSubmit picks again
+	// once --image is resolved.
+	if err := env.selectManifest(juliaVersion{}, false); err != nil {
+		return nil, err
 	}
 	for _, name := range artifactsNames {
 		p := filepath.Join(env.Dir, name)
@@ -437,19 +532,26 @@ const appbundleDirName = "appbundle"
 var bundleSkipDirs = map[string]bool{".git": true}
 
 // buildAppbundle writes dir as a tarball with a single top-level directory to
-// w. Symlinks to files are followed; symlinks to directories are skipped
-// (they could loop), as are .git directories. If dir has no project file or
-// manifest at its root, empty ones are added to the bundle (not to dir):
-// JuliaHub instantiates the bundle as a Julia environment before running the
-// job.
+// w. dir itself may be a symlink. Symlinks to files are followed; symlinks to
+// directories are skipped (they could loop), as are dangling symlinks, special
+// files and .git directories. JuliaHub instantiates the bundle as a Julia
+// environment before running the job, so if dir has no project file at its
+// root an empty one is added to the bundle (not to dir), with an empty
+// manifest unless dir has a manifest. A project file without a manifest is
+// left alone: the job resolves its dependencies.
 func buildAppbundle(dir string, w io.Writer, warn io.Writer) error {
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return err
+	}
 	tw := tar.NewWriter(w)
-	seen := map[string]bool{}
-	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+	hasProject, hasManifest := false, false
+	files := 0
+	err = filepath.WalkDir(resolved, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		rel, err := filepath.Rel(dir, p)
+		rel, err := filepath.Rel(resolved, p)
 		if err != nil {
 			return err
 		}
@@ -462,6 +564,10 @@ func buildAppbundle(dir string, w io.Writer, warn io.Writer) error {
 		name := path.Join(appbundleDirName, filepath.ToSlash(rel))
 		info, err := os.Stat(p) // follows symlinks
 		if err != nil {
+			if d.Type()&fs.ModeSymlink != 0 && errors.Is(err, fs.ErrNotExist) {
+				fmt.Fprintf(warn, "Skipping %s: dangling symlink\n", p)
+				return nil
+			}
 			return fmt.Errorf("%s: %w", p, err)
 		}
 		switch {
@@ -475,23 +581,29 @@ func buildAppbundle(dir string, w io.Writer, warn io.Writer) error {
 			return nil
 		}
 		if !strings.ContainsRune(rel, filepath.Separator) {
-			seen[rel] = true
+			hasProject = hasProject || slices.Contains(projectNames, rel)
+			hasManifest = hasManifest || manifestNameRe.MatchString(rel)
 		}
+		files++
 		return writeTarFile(tw, p, name, info)
 	})
 	if err != nil {
 		return err
 	}
+	if files == 0 {
+		return fmt.Errorf("%s has no files to bundle", dir)
+	}
 	// An empty environment: Pkg accepts an empty Project.toml, and a manifest
 	// with no dependencies.
-	generated := []struct{ name, content string }{
-		{"Project.toml", ""},
-		{"Manifest.toml", "# This file is machine-generated - editing it directly is not advised\n\nmanifest_format = \"2.0\"\n\n[deps]\n"},
+	type genFile struct{ name, content string }
+	var generated []genFile
+	if !hasProject {
+		generated = append(generated, genFile{"Project.toml", ""})
+		if !hasManifest {
+			generated = append(generated, genFile{"Manifest.toml", "# This file is machine-generated - editing it directly is not advised\n\nmanifest_format = \"2.0\"\n\n[deps]\n"})
+		}
 	}
 	for _, f := range generated {
-		if seen[f.name] || seen["Julia"+f.name] {
-			continue
-		}
 		hdr := &tar.Header{Name: path.Join(appbundleDirName, f.name), Mode: 0o644, Size: int64(len(f.content)), ModTime: time.Now(), Typeflag: tar.TypeReg}
 		if err := tw.WriteHeader(hdr); err != nil {
 			return err
@@ -540,15 +652,12 @@ type appbundleFile struct {
 	Hash string // hex SHA-256
 }
 
-func createAppbundleFile(dir string, warn io.Writer) (*appbundleFile, error) {
-	tmp, err := os.CreateTemp("", "jh-appbundle-*.tar")
-	if err != nil {
-		return nil, err
-	}
+// writeAppbundleFile bundles dir into tmp, an empty file it closes. The
+// caller removes the file.
+func writeAppbundleFile(tmp *os.File, dir string, warn io.Writer) (*appbundleFile, error) {
 	h := sha256.New()
 	if err := buildAppbundle(dir, io.MultiWriter(tmp, h), warn); err != nil {
 		tmp.Close()
-		os.Remove(tmp.Name())
 		return nil, fmt.Errorf("failed to bundle %s: %w", dir, err)
 	}
 	size, err := tmp.Seek(0, io.SeekCurrent)
@@ -556,14 +665,58 @@ func createAppbundleFile(dir string, warn io.Writer) (*appbundleFile, error) {
 		err = cerr
 	}
 	if err != nil {
-		os.Remove(tmp.Name())
 		return nil, err
 	}
 	if size > appbundleMaxSize {
-		os.Remove(tmp.Name())
 		return nil, fmt.Errorf("the bundle of %s is %s, larger than the %s JuliaHub accepts", dir, formatBytes(size), formatBytes(appbundleMaxSize))
 	}
 	return &appbundleFile{Path: tmp.Name(), Size: size, Hash: hex.EncodeToString(h.Sum(nil))}, nil
+}
+
+// bundleAndUpload bundles dir into a temporary file, uploads it, and removes
+// the file before returning, or on Ctrl+C (when nothing is submitted yet).
+func bundleAndUpload(c *jobClient, dir string) (appbundleUploadInfo, error) {
+	tmp, err := os.CreateTemp("", "jh-appbundle-*.tar")
+	if err != nil {
+		return appbundleUploadInfo{}, err
+	}
+	defer os.Remove(tmp.Name())
+	stop := onInterrupt(func() {
+		os.Remove(tmp.Name())
+		fmt.Fprintln(os.Stderr, "\nInterrupted; no job was submitted.")
+	})
+	defer stop()
+
+	bundle, err := writeAppbundleFile(tmp, dir, os.Stderr)
+	if err != nil {
+		return appbundleUploadInfo{}, err
+	}
+	fmt.Fprintf(os.Stderr, "Uploading bundle of %s (%s)\n", dir, formatBytes(bundle.Size))
+	tok, err := c.token()
+	if err != nil {
+		return appbundleUploadInfo{}, err
+	}
+	return uploadAppbundle(c.client, newUploadHTTPClient(), c.baseURL, tok, bundle)
+}
+
+// onInterrupt runs cleanup and exits 130 on Ctrl+C. The returned function
+// restores the default handling.
+func onInterrupt(cleanup func()) func() {
+	ch := make(chan os.Signal, 1)
+	signal.Notify(ch, os.Interrupt)
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-ch:
+			cleanup()
+			os.Exit(130)
+		case <-done:
+		}
+	}()
+	return func() {
+		signal.Stop(ch)
+		close(done)
+	}
 }
 
 // appbundleUploadInfo is the file_appbundle_info of the submission, and the
@@ -940,16 +1093,28 @@ func scriptInBundle(script, bundle string) string {
 	if script == "" || script == "-" {
 		return ""
 	}
-	absScript, err1 := filepath.Abs(script)
-	absBundle, err2 := filepath.Abs(bundle)
+	within := func(script, bundle string) string {
+		absScript, err1 := filepath.Abs(script)
+		absBundle, err2 := filepath.Abs(bundle)
+		if err1 != nil || err2 != nil {
+			return ""
+		}
+		rel, err := filepath.Rel(absBundle, absScript)
+		if err != nil || !filepath.IsLocal(rel) {
+			return ""
+		}
+		return filepath.ToSlash(rel)
+	}
+	if rel := within(script, bundle); rel != "" {
+		return rel
+	}
+	// The bundle is read through its symlinks, so compare real paths too.
+	realScript, err1 := filepath.EvalSymlinks(script)
+	realBundle, err2 := filepath.EvalSymlinks(bundle)
 	if err1 != nil || err2 != nil {
 		return ""
 	}
-	rel, err := filepath.Rel(absBundle, absScript)
-	if err != nil || !filepath.IsLocal(rel) {
-		return ""
-	}
-	return filepath.ToSlash(rel)
+	return within(realScript, realBundle)
 }
 
 // prepareJobSubmission validates the options and reads the job's files; it
@@ -1102,45 +1267,45 @@ func jobOutcome(info *JobInfo) error {
 
 // runJobSubmit is `jh job submit`.
 func runJobSubmit(server string, opts jobSubmitOptions) error {
-	if opts.Follow && opts.JSON {
+	switch {
+	case opts.Follow && opts.JSON:
 		return errors.New("--follow and --json are mutually exclusive")
+	case opts.Timestamps && !opts.Follow:
+		return errors.New("--timestamps applies only with --follow")
 	}
 	sub, err := prepareJobSubmission(opts, os.Stdin, os.LookupEnv)
 	if err != nil {
 		return err
 	}
-	token, err := ensureValidToken()
+	// Each request gets its token from c.token(): bundling and uploading can
+	// take longer than a token lives.
+	c := newJobClient(server)
+	c.client = &http.Client{Timeout: 3 * time.Minute}
+	tok, err := c.token()
 	if err != nil {
-		return fmt.Errorf("authentication required: %w", err)
+		return err
 	}
-	baseURL := jobBaseURL(server)
-	client := &http.Client{Timeout: 3 * time.Minute}
 
-	gpu := false
-	if sub.Node == "" {
-		nodes, err := fetchComputeNodes(client, baseURL, token.IDToken)
-		if err != nil {
+	var nodes []ComputeNode
+	if sub.Node == "" || sub.Image != "" {
+		nodes, err = fetchComputeNodes(c.client, c.baseURL, tok)
+		if err != nil && sub.Node == "" {
 			return fmt.Errorf("failed to list nodes (choose one with --node): %w", err)
 		}
-		node, err := selectComputeNode(nodes, opts.CPU, opts.Memory)
-		if err != nil {
-			return err
-		}
-		sub.Node = node.Node
-		fmt.Fprintf(os.Stderr, "Node: %s (%s)\n", node.Node, nodeSummary(node))
-	} else if sub.Image != "" {
-		// Only to choose between a display name's CPU and GPU images.
-		if nodes, err := fetchComputeNodes(client, baseURL, token.IDToken); err == nil {
-			for _, n := range nodes {
-				if n.Node == sub.Node {
-					gpu = n.GPUCount > 0
-				}
-			}
+	}
+	// gpu is whether the job runs on a GPU node: the --node's kind, else that
+	// of the --image.
+	gpu := false
+	for _, n := range nodes {
+		if n.Node == sub.Node {
+			gpu = n.GPUCount > 0
 		}
 	}
 
+	var version juliaVersion
+	versionKnown := false
 	if sub.Image != "" {
-		products, err := fetchJobProducts(client, baseURL, token.IDToken)
+		products, err := fetchJobProducts(c.client, c.baseURL, tok)
 		if err != nil {
 			return fmt.Errorf("failed to list images: %w", err)
 		}
@@ -1152,27 +1317,48 @@ func runJobSubmit(server string, opts jobSubmitOptions) error {
 		if err != nil {
 			return err
 		}
+		if sub.Node == "" && isGPUImage(img) {
+			gpu = true
+		}
 		sub.Image, sub.ImageTag = img.Key, img.Tag
+		version, versionKnown = imageJuliaVersion(img)
 		fmt.Fprintf(os.Stderr, "Image: %s (%s)\n", imageRef(img), img.DisplayName)
 	}
 
-	if opts.Bundle != "" {
-		bundle, err := createAppbundleFile(opts.Bundle, os.Stderr)
+	if sub.Node == "" {
+		node, err := selectComputeNode(nodes, opts.CPU, opts.Memory, gpu)
 		if err != nil {
 			return err
 		}
-		defer os.Remove(bundle.Path)
-		fmt.Fprintf(os.Stderr, "Uploading bundle of %s (%s)\n", opts.Bundle, formatBytes(bundle.Size))
-		info, err := uploadAppbundle(client, newUploadHTTPClient(), baseURL, token.IDToken, bundle)
+		sub.Node = node.Node
+		fmt.Fprintf(os.Stderr, "Node: %s (%s)\n", node.Node, nodeSummary(node))
+	}
+
+	if opts.Bundle != "" {
+		info, err := bundleAndUpload(c, opts.Bundle)
 		if err != nil {
 			return err
 		}
 		sub.Appbundle = &info
 	} else {
-		fmt.Fprintln(os.Stderr, describeJobEnvironment(sub.Environment))
+		env := sub.Environment
+		if env != nil && versionKnown {
+			if err := env.selectManifest(version, true); err != nil {
+				return err
+			}
+		}
+		fmt.Fprintln(os.Stderr, describeJobEnvironment(env))
+		if env != nil {
+			if note := env.manifestNote(version, versionKnown); note != "" {
+				fmt.Fprintln(os.Stderr, note)
+			}
+		}
 	}
 
-	jobName, err := submitJob(client, baseURL, token.IDToken, sub)
+	if tok, err = c.token(); err != nil {
+		return err
+	}
+	jobName, err := submitJob(c.client, c.baseURL, tok, sub)
 	if err != nil {
 		return err
 	}

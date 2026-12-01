@@ -414,14 +414,17 @@ expression, or with --command a shell command (run with sh -c).
 Without --bundle only that code is sent, with the Julia environment of
 --project (a directory or its Project.toml): by default, the script's
 directory (the current directory for -e and stdin) when it holds a
-Project.toml. Its Manifest.toml (or JuliaManifest.toml, or a versioned
-Manifest-v1.X.toml) and Artifacts.toml are sent with it; without a manifest
-the job resolves the dependencies itself. --no-project sends no environment.
+Project.toml. Its manifest and Artifacts.toml are sent with it; without a
+manifest the job resolves the dependencies itself. Of several manifests, the
+one the job's Julia uses is sent: Manifest-v1.X.toml for an --image of Julia
+1.X, else Manifest.toml (JuliaManifest*.toml likewise). --no-project sends
+no environment.
 
 --bundle DIR uploads the whole directory (up to 2 GiB; .git is left out) and
 runs the job inside it, in the environment of DIR's Project.toml and
-Manifest.toml (an empty one when DIR has none). A script inside DIR is run
-from there, so it can include and read the files next to it.
+manifest (an empty environment when DIR has no project file; without a
+manifest the job resolves the dependencies itself). A script inside DIR is
+run from there, so it can include and read the files next to it.
 
 --results PATH (relative to the job's working directory: the bundle, with
 --bundle) is uploaded as the job's result file when the job ends, even if it
@@ -431,7 +434,8 @@ can also save files itself: current JuliaHub uploads whatever is in
 $JULIAHUB_RESULTS_UPLOAD_DIR, older versions the path in ENV["RESULTS_FILE"].
 
 Without --node the job runs on the smallest CPU-only node, or the smallest
-with at least --cpu vCPUs and --memory GB ("jh job nodes" lists them).
+with at least --cpu vCPUs and --memory GB ("jh job nodes" lists them); with
+a GPU --image, on the GPU node with the fewest GPUs that fits.
 --image picks the image, such as another Julia version: NAME, NAME:TAG or a
 description such as "Julia 1.10" ("jh job images" lists them).
 --time-limit takes whole hours ("4", "4h") or "unlimited"; the server's
