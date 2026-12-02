@@ -322,10 +322,11 @@ func printJobList(w io.Writer, entries []jobListEntry) {
 }
 
 // isRetryableJobPollError reports an error a poll may retry: a network error,
-// a 5xx, or a 401 (a token rejected at its expiry boundary; the next request
-// gets a fresh one). Other answers, and an unknown job, are final.
+// a 5xx, or a 401 (a token the server considers expired; jobClient refreshes
+// it for the next request). Other answers, an unknown job, and a token that
+// cannot be had (isNoValidToken) are final.
 func isRetryableJobPollError(err error) bool {
-	if errors.Is(err, errJobNotFound) {
+	if errors.Is(err, errJobNotFound) || isNoValidToken(err) {
 		return false
 	}
 	var apiErr *jobAPIError
@@ -643,20 +644,28 @@ func (s *jobLogStreamer) follow(status func() (string, error), interval time.Dur
 // polls its log.
 const jobPollInterval = 5 * time.Second
 
-// jobClient is a job API client whose token is refreshed before every
-// request, so waiting on a job that runs longer than a token lives works.
+// jobClient is a job API client that gets the token before every request,
+// so waiting on a job that runs longer than a token lives works. After the
+// server rejects a token (401) from info or logs, the next request gets a
+// newly refreshed one.
 type jobClient struct {
 	client  *http.Client
 	baseURL string
-	token   func() (string, error)
+	// getToken returns the ID token; with refresh, a newly refreshed one.
+	getToken func(refresh bool) (string, error)
+	rejected bool // the server answered 401 to the last token
 }
 
 func newJobClient(server string) *jobClient {
 	return &jobClient{
 		client:  &http.Client{Timeout: 60 * time.Second},
 		baseURL: jobBaseURL(server),
-		token: func() (string, error) {
-			t, err := ensureValidToken()
+		getToken: func(refresh bool) (string, error) {
+			get := ensureValidToken
+			if refresh {
+				get = refreshRejectedToken
+			}
+			t, err := get()
 			if err != nil {
 				return "", fmt.Errorf("authentication required: %w", err)
 			}
@@ -665,12 +674,32 @@ func newJobClient(server string) *jobClient {
 	}
 }
 
+// token returns the token for the next request.
+func (c *jobClient) token() (string, error) {
+	refresh := c.rejected
+	tok, err := c.getToken(refresh)
+	if err == nil {
+		c.rejected = false
+	}
+	return tok, err
+}
+
+// noteRejection remembers a 401 so the next request refreshes the token.
+func (c *jobClient) noteRejection(err error) {
+	var apiErr *jobAPIError
+	if errors.As(err, &apiErr) && apiErr.Status == http.StatusUnauthorized {
+		c.rejected = true
+	}
+}
+
 func (c *jobClient) info(jobName string) (*JobInfo, json.RawMessage, error) {
 	tok, err := c.token()
 	if err != nil {
 		return nil, nil, err
 	}
-	return fetchJobInfo(c.client, c.baseURL, tok, jobName)
+	info, raw, err := fetchJobInfo(c.client, c.baseURL, tok, jobName)
+	c.noteRejection(err)
+	return info, raw, err
 }
 
 func (c *jobClient) logs(jobName string, q jobLogQuery) (*jobLogPage, error) {
@@ -678,7 +707,9 @@ func (c *jobClient) logs(jobName string, q jobLogQuery) (*jobLogPage, error) {
 	if err != nil {
 		return nil, err
 	}
-	return fetchJobLogs(c.client, c.baseURL, tok, jobName, q)
+	page, err := fetchJobLogs(c.client, c.baseURL, tok, jobName, q)
+	c.noteRejection(err)
+	return page, err
 }
 
 // detachOnInterrupt makes Ctrl+C while waiting on a job say that the job

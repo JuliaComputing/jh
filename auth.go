@@ -523,7 +523,8 @@ func refreshToken(stored *StoredToken) (*TokenResponse, error) {
 	}
 
 	if token.Error != "" {
-		return nil, fmt.Errorf("failed to refresh token: %s", token.Error)
+		// The auth server refused the refresh token: retrying will not help.
+		return nil, &noValidTokenError{fmt.Errorf("failed to refresh token: %s", token.Error)}
 	}
 
 	if token.AccessToken == "" {
@@ -533,19 +534,54 @@ func refreshToken(stored *StoredToken) (*TokenResponse, error) {
 	return token, nil
 }
 
+// noValidTokenError marks a failure to get a token that trying again cannot
+// fix: no login, an unreadable or expired token without a refresh token, or a
+// refresh the auth server refused. Its message is the wrapped error's.
+type noValidTokenError struct{ err error }
+
+func (e *noValidTokenError) Error() string { return e.err.Error() }
+func (e *noValidTokenError) Unwrap() error { return e.err }
+
+// isNoValidToken reports an error from getting a token that retrying cannot fix.
+func isNoValidToken(err error) bool {
+	var e *noValidTokenError
+	return errors.As(err, &e)
+}
+
+// ensureValidToken returns the stored token, refreshed when it has expired
+// or expires within tokenRefreshMargin.
 func ensureValidToken() (*StoredToken, error) {
+	return validToken(false)
+}
+
+// refreshRejectedToken returns a newly refreshed token, whatever the stored
+// token's expiry says: the server has rejected the stored one (a 401), as it
+// does when its clock is ahead of ours. A token without a refresh token
+// cannot be replaced.
+func refreshRejectedToken() (*StoredToken, error) {
+	return validToken(true)
+}
+
+func validToken(force bool) (*StoredToken, error) {
 	storedToken, err := readStoredToken()
 	if err != nil {
-		return nil, fmt.Errorf("failed to read stored token: %w", err)
+		return nil, &noValidTokenError{fmt.Errorf("failed to read stored token: %w", err)}
 	}
 
 	// Check if token is expired
 	expired, err := isTokenExpired(storedToken.AccessToken, storedToken.ExpiresIn)
 	if err != nil {
-		return nil, fmt.Errorf("failed to check token expiry: %w", err)
+		return nil, &noValidTokenError{fmt.Errorf("failed to check token expiry: %w", err)}
 	}
 
-	if !expired {
+	if force && storedToken.RefreshToken == "" {
+		if storedToken.Source != "" {
+			return nil, &noValidTokenError{fmt.Errorf("the server rejected the token from %s; ask a JuliaHub administrator for a new long-term token", storedToken.Source)}
+		}
+		return nil, &noValidTokenError{errors.New("the server rejected the stored token, which has no refresh token; run 'jh auth login'")}
+	}
+
+	if !expired && !force {
 		// Refresh a refreshable token shortly before it expires.
 		if storedToken.RefreshToken == "" {
 			return storedToken, nil
@@ -557,12 +593,12 @@ func ensureValidToken() (*StoredToken, error) {
 
 	// Token is expired or about to, try to refresh
 	if storedToken.RefreshToken == "" {
-		return nil, errExpiredUnrefreshable(storedToken)
+		return nil, &noValidTokenError{errExpiredUnrefreshable(storedToken)}
 	}
 
 	refreshedToken, err := refreshToken(storedToken)
 	if err != nil {
-		if !expired {
+		if !expired && !force {
 			return storedToken, nil // still valid for a little while
 		}
 		return nil, fmt.Errorf("failed to refresh token: %w", err)

@@ -233,11 +233,55 @@ func TestWaitForJob(t *testing.T) {
 		t.Errorf("401: calls=%d err=%v", calls, err)
 	}
 
+	// A token that cannot be had ends the wait at once.
+	calls = 0
+	_, err = waitForJob(func() (*JobInfo, error) {
+		calls++
+		return nil, fmt.Errorf("authentication required: %w", &noValidTokenError{errors.New("expired")})
+	}, time.Second, &fakeClock{}, nil)
+	if err == nil || calls != 1 {
+		t.Errorf("no valid token: calls=%d err=%v", calls, err)
+	}
+
 	// Persistent 5xx gives up after maxStatusPollFailures.
 	calls = 0
 	_, err = waitForJob(func() (*JobInfo, error) { calls++; return nil, &jobAPIError{Status: 500, Message: "boom"} }, time.Second, &fakeClock{}, nil)
 	if err == nil || calls != maxStatusPollFailures {
 		t.Errorf("5xx: calls=%d err=%v", calls, err)
+	}
+}
+
+func TestJobClientRefreshesRejectedToken(t *testing.T) {
+	// The server rejects "old" (its clock is ahead of ours) and accepts "new".
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer new" {
+			w.WriteHeader(http.StatusUnauthorized)
+			w.Write([]byte(`{"message":"token expired"}`))
+			return
+		}
+		w.Write([]byte(`{"jobname":"jr-x","status":"Running"}`))
+	}))
+	defer srv.Close()
+	var refreshes []bool
+	c := &jobClient{client: srv.Client(), baseURL: srv.URL, getToken: func(refresh bool) (string, error) {
+		refreshes = append(refreshes, refresh)
+		if refresh {
+			return "new", nil
+		}
+		return "old", nil
+	}}
+	get := func() (*JobInfo, error) { info, _, err := c.info("jr-x"); return info, err }
+	if _, err := get(); err == nil {
+		t.Fatal("want the 401")
+	}
+	if info, err := get(); err != nil || info.Status != "Running" {
+		t.Fatalf("after a 401: info=%+v err=%v", info, err)
+	}
+	if _, err := get(); err == nil {
+		t.Fatal("want the stored token again once refreshed")
+	}
+	if len(refreshes) != 3 || refreshes[0] || !refreshes[1] || refreshes[2] {
+		t.Errorf("refreshes = %v, want [false true false]", refreshes)
 	}
 }
 

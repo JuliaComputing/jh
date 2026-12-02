@@ -240,6 +240,30 @@ func TestEnsureValidTokenStoredWithoutRefresh(t *testing.T) {
 	}
 }
 
+func TestNoValidTokenErrors(t *testing.T) {
+	clearTokenEnv(t)
+	t.Setenv("HOME", t.TempDir())
+
+	// An expired env token cannot be refreshed: final, not retryable.
+	t.Setenv(envToken, longTermJWT(t, "https://jh.example.com/dex", time.Now().Add(-time.Hour)))
+	if _, err := ensureValidToken(); !isNoValidToken(err) {
+		t.Errorf("expired env token: isNoValidToken(%v) = false", err)
+	}
+
+	// A valid env token the server rejected cannot be replaced either.
+	t.Setenv(envToken, longTermJWT(t, "https://jh.example.com/dex", time.Now().Add(time.Hour)))
+	_, err := refreshRejectedToken()
+	if !isNoValidToken(err) || !strings.Contains(err.Error(), "rejected the token from") {
+		t.Errorf("rejected env token: %v", err)
+	}
+
+	// No login at all.
+	t.Setenv(envToken, "")
+	if _, err := ensureValidToken(); !isNoValidToken(err) {
+		t.Errorf("no login: isNoValidToken(%v) = false", err)
+	}
+}
+
 func TestLoginWithToken(t *testing.T) {
 	clearTokenEnv(t)
 	home := t.TempDir()
