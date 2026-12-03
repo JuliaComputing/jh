@@ -422,10 +422,10 @@ func gitCredentialSetup() error {
 		return fmt.Errorf("failed to get executable path: %w", err)
 	}
 
-	// Set up credential helper for JuliaHub domains
+	// Set up credential helper for JuliaHub domains (avoid wildcards such as
+	// *.juliahub.com because Julia's LibGit2 credential matcher rejects '*' hosts)
 	juliaHubDomains := []string{
 		"juliahub.com",
-		"*.juliahub.com",
 	}
 
 	// Also check if there's a custom server configured
