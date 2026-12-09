@@ -310,11 +310,8 @@ With --server, the stored login is refreshed only if it is for that server;
 for another server, log in to it with 'jh auth login -s <server>'.`,
 	Example: "  jh auth refresh\n  jh auth refresh -s custom-server.com",
 	Run: func(cmd *cobra.Command, args []string) {
-		server := ""
-		if cmd.Flags().Changed("server") {
-			server, _ = cmd.Flags().GetString("server")
-		}
-		storedToken, err := tokenToRefresh(server)
+		server, _ := cmd.Flags().GetString("server")
+		storedToken, err := tokenToRefresh(server, cmd.Flags().Changed("server"))
 		if err != nil {
 			fmt.Printf("Cannot refresh: %v\n", err)
 			os.Exit(1)
@@ -345,10 +342,10 @@ for another server, log in to it with 'jh auth login -s <server>'.`,
 }
 
 // tokenToRefresh returns the stored login 'jh auth refresh' refreshes. With
-// a server (the --server flag), the login must be for that server: its
+// serverSet (the --server flag was given), the login must be for server: its
 // refresh token is only ever sent to the auth server of the server it was
 // issued for.
-func tokenToRefresh(server string) (*StoredToken, error) {
+func tokenToRefresh(server string, serverSet bool) (*StoredToken, error) {
 	storedToken, err := readStoredToken()
 	if err != nil {
 		return nil, fmt.Errorf("failed to read stored token: %w", err)
@@ -356,7 +353,10 @@ func tokenToRefresh(server string) (*StoredToken, error) {
 	if storedToken.Source != "" {
 		return nil, fmt.Errorf("the token from %s is a long-term token and cannot be refreshed", storedToken.Source)
 	}
-	if server != "" {
+	if serverSet {
+		if strings.TrimSpace(server) == "" {
+			return nil, errors.New("--server is empty")
+		}
 		server = normalizeServer(server)
 		if !strings.EqualFold(normalizeServer(storedToken.Server), server) {
 			return nil, fmt.Errorf("the stored login is for %s, not %s; run 'jh auth login -s %s' to log in to %s", storedToken.Server, server, server, server)

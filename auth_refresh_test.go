@@ -37,7 +37,7 @@ func TestTokenToRefresh(t *testing.T) {
 	// in full, as a short name or in other letter case, the stored login is
 	// refreshed.
 	for _, server := range []string{"", "mycompany.juliahub.com", "mycompany", "MyCompany.JuliaHub.com"} {
-		tok, err := tokenToRefresh(server)
+		tok, err := tokenToRefresh(server, server != "")
 		if err != nil {
 			t.Errorf("tokenToRefresh(%q): %v", server, err)
 			continue
@@ -47,8 +47,15 @@ func TestTokenToRefresh(t *testing.T) {
 		}
 	}
 
+	// An empty --server is refused rather than taken as no --server.
+	for _, server := range []string{"", " "} {
+		if _, err := tokenToRefresh(server, true); err == nil || !strings.Contains(err.Error(), "--server is empty") {
+			t.Errorf("tokenToRefresh(%q, true): %v", server, err)
+		}
+	}
+
 	// Another server is refused, with how to log in to it.
-	_, err := tokenToRefresh("other")
+	_, err := tokenToRefresh("other", true)
 	if err == nil {
 		t.Fatal("a login for another server must not be refreshed")
 	}
@@ -61,21 +68,21 @@ func TestTokenToRefresh(t *testing.T) {
 
 func TestTokenToRefreshUnrefreshable(t *testing.T) {
 	seedLogin(t, "server=juliahub.com\naccess_token=acc\nid_token=idt\n")
-	if _, err := tokenToRefresh("juliahub"); err == nil || !strings.Contains(err.Error(), "no refresh token") {
+	if _, err := tokenToRefresh("juliahub", true); err == nil || !strings.Contains(err.Error(), "no refresh token") {
 		t.Errorf("login without a refresh token: %v", err)
 	}
 
 	// A token from the environment is never refreshed, whatever --server says.
 	t.Setenv(envToken, longTermJWT(t, "https://jh.example.com/dex", time.Now().Add(time.Hour)))
 	for _, server := range []string{"", "jh.example.com"} {
-		if _, err := tokenToRefresh(server); err == nil || !strings.Contains(err.Error(), "long-term token") {
+		if _, err := tokenToRefresh(server, server != ""); err == nil || !strings.Contains(err.Error(), "long-term token") {
 			t.Errorf("tokenToRefresh(%q) with an env token: %v", server, err)
 		}
 	}
 
 	clearTokenEnv(t)
 	t.Setenv("HOME", t.TempDir())
-	if _, err := tokenToRefresh("juliahub.com"); err == nil || !strings.Contains(err.Error(), "failed to read stored token") {
+	if _, err := tokenToRefresh("juliahub.com", true); err == nil || !strings.Contains(err.Error(), "failed to read stored token") {
 		t.Errorf("no login: %v", err)
 	}
 }
