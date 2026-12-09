@@ -147,6 +147,7 @@ go build -o jh .
   - `jh auth login -s yourinstall` to login to yourinstall.juliahub.com
   - `jh auth login --with-token < token.toml` - Store a long-term token (the JWT, or the `token.toml` an administrator downloads from Admin → Token) instead of logging in interactively; it is used as is and never refreshed
 - `jh auth refresh` - Refresh authentication token
+  - `jh auth refresh -s yourinstall` to refresh only if the stored login is for yourinstall.juliahub.com
 - `jh auth status` - Show authentication status
 - `jh auth env` - Print environment variables for authentication
 

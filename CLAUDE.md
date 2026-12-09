@@ -50,7 +50,7 @@ The application follows a command-line interface pattern using the Cobra library
    - **Authentication**: Uses ID tokens (`token.IDToken`) for API calls
 
 3. **Command Structure**:
-   - `jh auth`: Authentication commands (login, refresh, status, env); `login --with-token` stores a long-term token from stdin; `JULIAHUB_TOKEN`/`JULIAHUB_TOKEN_FILE` (+ `JULIAHUB_SERVER`/`JULIAHUB_HOST`) authenticate from the environment
+   - `jh auth`: Authentication commands (login, refresh, status, env); `refresh -s SERVER` (`tokenToRefresh`) refuses when the stored login is for another server, so a refresh token is never sent to another server's dex; `login --with-token` stores a long-term token from stdin; `JULIAHUB_TOKEN`/`JULIAHUB_TOKEN_FILE` (+ `JULIAHUB_SERVER`/`JULIAHUB_HOST`) authenticate from the environment
    - `jh job submit`: Run a script / `-e` code / `--command` as a batch job (`--bundle`, `--results`, `--node` or `--cpu`/`--memory`, `--wait`, `--follow`, `--json` → `{"job_name"}`)
    - `jh job list|status|wait|logs|kill|nodes|images`: Job management (see `jobstatus.go` / `jobsubmit.go`)
    - `jh job usage`: Compute usage against per-user limits (`--json`)

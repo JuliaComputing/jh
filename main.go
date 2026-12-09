@@ -304,22 +304,19 @@ var authRefreshCmd = &cobra.Command{
 
 This command manually refreshes your authentication token. Tokens are
 automatically refreshed when needed, but you can use this command to
-refresh them proactively.`,
-	Example: "  jh auth refresh",
-	Run: func(cmd *cobra.Command, args []string) {
-		// Read the current stored token
-		storedToken, err := readStoredToken()
-		if err != nil {
-			fmt.Printf("Failed to read stored token: %v\n", err)
-			os.Exit(1)
-		}
+refresh them proactively.
 
-		if storedToken.Source != "" {
-			fmt.Printf("The token from %s is a long-term token and cannot be refreshed\n", storedToken.Source)
-			os.Exit(1)
+With --server, the stored login is refreshed only if it is for that server;
+for another server, log in to it with 'jh auth login -s <server>'.`,
+	Example: "  jh auth refresh\n  jh auth refresh -s custom-server.com",
+	Run: func(cmd *cobra.Command, args []string) {
+		server := ""
+		if cmd.Flags().Changed("server") {
+			server, _ = cmd.Flags().GetString("server")
 		}
-		if storedToken.RefreshToken == "" {
-			fmt.Println("No refresh token found in configuration (a token stored with 'jh auth login --with-token' cannot be refreshed)")
+		storedToken, err := tokenToRefresh(server)
+		if err != nil {
+			fmt.Printf("Cannot refresh: %v\n", err)
 			os.Exit(1)
 		}
 
@@ -345,6 +342,30 @@ refresh them proactively.`,
 			fmt.Printf("Warning: Failed to setup Julia credentials: %v\n", err)
 		}
 	},
+}
+
+// tokenToRefresh returns the stored login 'jh auth refresh' refreshes. With
+// a server (the --server flag), the login must be for that server: its
+// refresh token is only ever sent to the auth server of the server it was
+// issued for.
+func tokenToRefresh(server string) (*StoredToken, error) {
+	storedToken, err := readStoredToken()
+	if err != nil {
+		return nil, fmt.Errorf("failed to read stored token: %w", err)
+	}
+	if storedToken.Source != "" {
+		return nil, fmt.Errorf("the token from %s is a long-term token and cannot be refreshed", storedToken.Source)
+	}
+	if server != "" {
+		server = normalizeServer(server)
+		if normalizeServer(storedToken.Server) != server {
+			return nil, fmt.Errorf("the stored login is for %s, not %s; run 'jh auth login -s %s' to log in to %s", storedToken.Server, server, server, server)
+		}
+	}
+	if storedToken.RefreshToken == "" {
+		return nil, errors.New("no refresh token found in configuration (a token stored with 'jh auth login --with-token' cannot be refreshed)")
+	}
+	return storedToken, nil
 }
 
 var authStatusCmd = &cobra.Command{
@@ -3098,6 +3119,7 @@ The update process will replace the current installation with the latest version
 
 func init() {
 	authLoginCmd.Flags().StringP("server", "s", "juliahub.com", "JuliaHub server")
+	authRefreshCmd.Flags().StringP("server", "s", "juliahub.com", "JuliaHub server")
 	jobSubmitCmd.Flags().StringP("server", "s", "juliahub.com", "JuliaHub server")
 	jobSubmitCmd.Flags().StringP("eval", "e", "", "Julia code to run instead of a script")
 	jobSubmitCmd.Flags().String("command", "", "Shell command to run (with sh -c) instead of Julia code")
