@@ -8,9 +8,10 @@
 // They are designed to run as part of the JuliaHub platform nightly CI. See
 // README.md for the layout and the "Running in CI" section.
 //
-// Authentication is always file-based: the jh CLI reads credentials from
-// ~/.juliahub, exactly as after a normal interactive login. For CI, this harness
-// materializes a throwaway ~/.juliahub inside an isolated HOME from tokens passed
+// Authentication is always file-based: the jh CLI reads the server from
+// ~/.juliahub and its login from the Julia depot's servers/<server>/auth.toml,
+// exactly as after a normal interactive login. For CI, this harness
+// materializes a throwaway login inside an isolated HOME from tokens passed
 // via env vars, so the CLI's auth path is exercised unchanged and no real login
 // on the runner is touched. jh also reads JULIAHUB_TOKEN & co. itself (a
 // long-term token overriding ~/.juliahub), so runJH strips them from the
@@ -149,27 +150,37 @@ func setupIsolatedConfig() error {
 		return fmt.Errorf("failed to create isolated HOME: %w", err)
 	}
 
+	// As after a login: the server in ~/.juliahub, the login in the Julia
+	// depot's servers/<server>/auth.toml.
 	var b strings.Builder
-	fmt.Fprintf(&b, "server=%s\n", server)
-	fmt.Fprintf(&b, "access_token=%s\n", accessToken)
-	fmt.Fprintf(&b, "token_type=Bearer\n")
+	fmt.Fprintf(&b, "access_token = %q\n", accessToken)
+	fmt.Fprintf(&b, "id_token = %q\n", idToken)
 	if rt := os.Getenv("JULIAHUB_REFRESH_TOKEN"); rt != "" {
-		fmt.Fprintf(&b, "refresh_token=%s\n", rt)
+		fmt.Fprintf(&b, "refresh_token = %q\n", rt)
+		fmt.Fprintf(&b, "refresh_url = %q\n", "https://"+server+"/auth/renew/token.toml/device/")
 	}
-	fmt.Fprintf(&b, "id_token=%s\n", idToken)
-	// Populate name/email from the id token so the isolated config matches what a
+	// Populate name/email from the id token so the isolated login matches what a
 	// real `jh auth login` writes (and so ground-truth identity is available).
 	if claims := jwtClaims(idToken); claims != nil {
 		if n, ok := claims["name"].(string); ok && n != "" {
-			fmt.Fprintf(&b, "name=%s\n", n)
+			fmt.Fprintf(&b, "name = %q\n", n)
 		}
 		if e, ok := claims["email"].(string); ok && e != "" {
-			fmt.Fprintf(&b, "email=%s\n", e)
+			fmt.Fprintf(&b, "user_email = %q\n", e)
 		}
 	}
 
+	authPath := authFilePath(filepath.Join(dir, ".julia"), server)
+	if err := os.MkdirAll(filepath.Dir(authPath), 0o755); err != nil {
+		os.RemoveAll(dir)
+		return err
+	}
+	if err := os.WriteFile(authPath, []byte(b.String()), 0o600); err != nil {
+		os.RemoveAll(dir)
+		return fmt.Errorf("failed to write %s: %w", authPath, err)
+	}
 	configPath := filepath.Join(dir, ".juliahub")
-	if err := os.WriteFile(configPath, []byte(b.String()), 0600); err != nil {
+	if err := os.WriteFile(configPath, []byte("server="+server+"\n"), 0o600); err != nil {
 		os.RemoveAll(dir)
 		return fmt.Errorf("failed to write %s: %w", configPath, err)
 	}
@@ -212,7 +223,26 @@ func activeConfigPath() string {
 	return filepath.Join(home, ".juliahub")
 }
 
-// readActiveConfig parses the active ~/.juliahub into a key=value map.
+// authFilePath is the auth.toml jh and Pkg keep server's login in, under depot.
+func authFilePath(depot, server string) string {
+	dir := strings.NewReplacer(":", "_", "/", "_", "<", "_", ">", "_", `"`, "_", `\`, "_", "|", "_", "?", "_", "*", "_").Replace(server)
+	return filepath.Join(depot, "servers", dir, "auth.toml")
+}
+
+// activeDepot returns the Julia depot the CLI will use.
+func activeDepot() string {
+	if testHome != "" {
+		return filepath.Join(testHome, ".julia")
+	}
+	if d := filepath.SplitList(os.Getenv("JULIA_DEPOT_PATH")); len(d) > 0 && d[0] != "" {
+		return d[0]
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".julia")
+}
+
+// readActiveConfig returns the active server ("server") and its login's
+// "id_token" and "email" (from ~/.juliahub and the server's auth.toml).
 func readActiveConfig() map[string]string {
 	m := map[string]string{}
 	path := activeConfigPath()
@@ -228,6 +258,25 @@ func readActiveConfig() map[string]string {
 		if i := strings.Index(line, "="); i > 0 {
 			m[line[:i]] = line[i+1:]
 		}
+	}
+	server := m["server"]
+	if server == "" {
+		server = "juliahub.com"
+	}
+	data, err = os.ReadFile(authFilePath(activeDepot(), server))
+	if err != nil {
+		return m
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		key = strings.TrimSpace(key)
+		if key == "user_email" {
+			key = "email"
+		}
+		m[key] = strings.Trim(strings.TrimSpace(value), `"`)
 	}
 	return m
 }
@@ -301,7 +350,7 @@ func runJH(t *testing.T, args ...string) result {
 		// The credential env vars were turned into the isolated ~/.juliahub;
 		// jh itself also reads JULIAHUB_TOKEN & co. (as a long-term token that
 		// overrides ~/.juliahub), so keep them from reaching it.
-		env = append(withoutTokenEnv(env), "HOME="+testHome)
+		env = append(withoutTokenEnv(env), "HOME="+testHome, "JULIA_DEPOT_PATH="+filepath.Join(testHome, ".julia"))
 	}
 	return runJHEnv(t, env, args...)
 }

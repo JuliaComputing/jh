@@ -30,13 +30,11 @@ func getJuliaDepotPath() (string, error) {
 }
 
 func createJuliaAuthFile(server string, token *StoredToken) error {
-	depotPath, err := getJuliaDepotPath()
+	authFilePath, err := juliaAuthFilePath(server)
 	if err != nil {
 		return err
 	}
-
-	// Create {depot}/servers/{server}/ directory
-	serverDir := filepath.Join(depotPath, "servers", server)
+	serverDir := filepath.Dir(authFilePath)
 	if err := os.MkdirAll(serverDir, 0755); err != nil {
 		return fmt.Errorf("failed to create server directory: %w", err)
 	}
@@ -47,37 +45,36 @@ func createJuliaAuthFile(server string, token *StoredToken) error {
 		return fmt.Errorf("failed to decode JWT token: %w", err)
 	}
 
-	// Calculate refresh URL. The token's issuer names the auth host, so no
-	// discovery probe is needed for a token we already hold.
-	rememberAuthServerFromToken(server, token.AccessToken)
-	refreshURL := fmt.Sprintf("https://%s/dex/token", authServerFor(server))
+	refreshURL := token.RefreshURL
+	if refreshURL == "" {
+		refreshURL = deviceRenewURL(server)
+	}
 
 	// Write TOML content
 	content := fmt.Sprintf(`expires_at = %d
-id_token = "%s"
-access_token = "%s"
-refresh_token = "%s"
-refresh_url = "%s"
+id_token = %s
+access_token = %s
+refresh_token = %s
+refresh_url = %s
 expires_in = %d
-user_email = "%s"
+user_email = %s
 expires = %d
-user_name = "%s"
-name = "%s"
+user_name = %s
+name = %s
 `,
 		claims.ExpiresAt,
-		token.IDToken,
-		token.AccessToken,
-		token.RefreshToken,
-		refreshURL,
+		tomlString(token.IDToken),
+		tomlString(token.AccessToken),
+		tomlString(token.RefreshToken),
+		tomlString(refreshURL),
 		token.ExpiresIn,
-		token.Email,
+		tomlString(token.Email),
 		claims.ExpiresAt,
-		claims.PreferredUsername,
-		token.Name,
+		tomlString(claims.PreferredUsername),
+		tomlString(token.Name),
 	)
 
 	// Use atomic write: write to temp file, then rename
-	authFilePath := filepath.Join(serverDir, "auth.toml")
 	tempFile, err := os.CreateTemp(serverDir, ".auth.toml.tmp.*")
 	if err != nil {
 		return fmt.Errorf("failed to create temporary auth file: %w", err)

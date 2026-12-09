@@ -80,70 +80,10 @@ func writeConfigFile(server string) error {
 }
 
 func writeTokenToConfig(server string, token TokenResponse) error {
-	configPath := getConfigFilePath()
-	file, err := os.Create(configPath)
-	if err != nil {
+	if err := createJuliaAuthFile(server, storedFromTokenResponse(server, token)); err != nil {
 		return err
 	}
-	defer file.Close()
-
-	_, err = fmt.Fprintf(file, "server=%s\n", server)
-	if err != nil {
-		return err
-	}
-
-	if token.AccessToken != "" {
-		_, err = fmt.Fprintf(file, "access_token=%s\n", token.AccessToken)
-		if err != nil {
-			return err
-		}
-	}
-
-	if token.TokenType != "" {
-		_, err = fmt.Fprintf(file, "token_type=%s\n", token.TokenType)
-		if err != nil {
-			return err
-		}
-	}
-
-	if token.RefreshToken != "" {
-		_, err = fmt.Fprintf(file, "refresh_token=%s\n", token.RefreshToken)
-		if err != nil {
-			return err
-		}
-	}
-
-	if token.ExpiresIn != 0 {
-		_, err = fmt.Fprintf(file, "expires_in=%d\n", token.ExpiresIn)
-		if err != nil {
-			return err
-		}
-	}
-
-	if token.IDToken != "" {
-		_, err = fmt.Fprintf(file, "id_token=%s\n", token.IDToken)
-		if err != nil {
-			return err
-		}
-
-		// Extract name and email from ID token
-		if claims, err := decodeJWT(token.IDToken); err == nil {
-			if claims.Name != "" {
-				_, err = fmt.Fprintf(file, "name=%s\n", claims.Name)
-				if err != nil {
-					return err
-				}
-			}
-			if claims.Email != "" {
-				_, err = fmt.Fprintf(file, "email=%s\n", claims.Email)
-				if err != nil {
-					return err
-				}
-			}
-		}
-	}
-
-	return os.Chmod(configPath, 0600)
+	return writeConfigFile(server)
 }
 
 func getServerFromFlagOrConfig(cmd *cobra.Command) (string, error) {
@@ -211,7 +151,10 @@ var authCmd = &cobra.Command{
 	Long: `Manage authentication with JuliaHub.
 
 Authentication uses OAuth2 device flow to securely authenticate with JuliaHub.
-Tokens are stored in ~/.juliahub and automatically refreshed when needed.
+The login for a server is stored where Julia's Pkg keeps it,
+<depot>/servers/<server>/auth.toml (the depot is the first entry of
+JULIA_DEPOT_PATH, else ~/.julia), and refreshed automatically when needed.
+~/.juliahub records which server jh uses.
 
 NON-INTERACTIVE USE (CI)
 
@@ -229,9 +172,9 @@ JULIA_PKG_SERVER):
 
   JULIAHUB_SERVER       e.g. juliahub.example.com (JULIAHUB_HOST also works)
 
-A token in the environment takes precedence over ~/.juliahub, which is then
-neither read nor written. Alternatively, store a long-term token in
-~/.juliahub with 'jh auth login --with-token'. Long-term tokens are not
+A token in the environment takes precedence over the stored login, which is
+then neither read nor written. Alternatively, store a long-term token as the
+login with 'jh auth login --with-token'. Long-term tokens are not
 refreshed: when one expires, jh reports it and a new one is needed.`,
 }
 
@@ -306,8 +249,9 @@ This command manually refreshes your authentication token. Tokens are
 automatically refreshed when needed, but you can use this command to
 refresh them proactively.
 
-With --server, the stored login is refreshed only if it is for that server;
-for another server, log in to it with 'jh auth login -s <server>'.`,
+By default the login for the configured server is refreshed; with --server,
+the login for that server (from its auth.toml), without changing the
+configured server.`,
 	Example: "  jh auth refresh\n  jh auth refresh -s custom-server.com",
 	Run: func(cmd *cobra.Command, args []string) {
 		server, _ := cmd.Flags().GetString("server")
@@ -319,53 +263,47 @@ for another server, log in to it with 'jh auth login -s <server>'.`,
 
 		fmt.Printf("Refreshing token for server: %s\n", storedToken.Server)
 
-		// Refresh the token
 		refreshedToken, err := refreshToken(storedToken)
 		if err != nil {
 			fmt.Printf("Failed to refresh token: %v\n", err)
 			os.Exit(1)
 		}
-
-		// Save the refreshed token
-		if err := writeTokenToConfig(storedToken.Server, *refreshedToken); err != nil {
+		if err := createJuliaAuthFile(refreshedToken.Server, refreshedToken); err != nil {
 			fmt.Printf("Failed to save refreshed token: %v\n", err)
 			os.Exit(1)
 		}
 
 		fmt.Println("Token refreshed successfully!")
-
-		// Setup Julia credentials after successful refresh
-		if err := setupJuliaCredentials(); err != nil {
-			fmt.Printf("Warning: Failed to setup Julia credentials: %v\n", err)
-		}
 	},
 }
 
-// tokenToRefresh returns the stored login 'jh auth refresh' refreshes. With
-// serverSet (the --server flag was given), the login must be for server: its
-// refresh token is only ever sent to the auth server of the server it was
-// issued for.
+// tokenToRefresh returns the login 'jh auth refresh' refreshes: with
+// serverSet (the --server flag was given), the one for server, else the one
+// for the configured server.
 func tokenToRefresh(server string, serverSet bool) (*StoredToken, error) {
-	storedToken, err := readStoredToken()
-	if err != nil {
-		return nil, fmt.Errorf("failed to read stored token: %w", err)
+	if t, ok, err := storedTokenFromEnv(); ok {
+		if err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("the token from %s is a long-term token and cannot be refreshed", t.Source)
 	}
-	if storedToken.Source != "" {
-		return nil, fmt.Errorf("the token from %s is a long-term token and cannot be refreshed", storedToken.Source)
-	}
+	var stored *StoredToken
+	var err error
 	if serverSet {
 		if strings.TrimSpace(server) == "" {
 			return nil, errors.New("--server is empty")
 		}
-		server = normalizeServer(server)
-		if !strings.EqualFold(normalizeServer(storedToken.Server), server) {
-			return nil, fmt.Errorf("the stored login is for %s, not %s; run 'jh auth login -s %s' to log in to %s", storedToken.Server, server, server, server)
-		}
+		stored, err = readServerToken(strings.ToLower(normalizeServer(server)))
+	} else {
+		stored, err = readStoredTokenFile()
 	}
-	if storedToken.RefreshToken == "" {
-		return nil, errors.New("no refresh token found in configuration (a token stored with 'jh auth login --with-token' cannot be refreshed)")
+	if err != nil {
+		return nil, fmt.Errorf("failed to read stored token: %w", err)
 	}
-	return storedToken, nil
+	if stored.RefreshToken == "" {
+		return nil, errNotRefreshable
+	}
+	return stored, nil
 }
 
 var authStatusCmd = &cobra.Command{

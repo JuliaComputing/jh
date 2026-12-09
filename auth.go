@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -10,7 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -54,8 +52,10 @@ type StoredToken struct {
 	Server       string
 	Name         string
 	Email        string
-	// Source says where a token that is not the ~/.juliahub login came
-	// from (e.g. "JULIAHUB_TOKEN environment variable"); "" for ~/.juliahub.
+	// RefreshURL is the auth.toml refresh_url the login is refreshed at.
+	RefreshURL string
+	// Source says where a token that is not a stored login came from (e.g.
+	// "JULIAHUB_TOKEN environment variable"); "" for a stored login.
 	Source string
 }
 
@@ -122,8 +122,8 @@ func isTokenExpiringWithin(accessToken string, expiresIn int, margin time.Durati
 const tokenRefreshMargin = time.Minute
 
 // readStoredToken returns the token jh authenticates with: one set in the
-// environment (JULIAHUB_TOKEN / JULIAHUB_TOKEN_FILE) if any, else the login
-// stored in ~/.juliahub.
+// environment (JULIAHUB_TOKEN / JULIAHUB_TOKEN_FILE) if any, else the stored
+// login for the server in ~/.juliahub.
 func readStoredToken() (*StoredToken, error) {
 	if t, ok, err := storedTokenFromEnv(); ok {
 		return t, err
@@ -131,52 +131,25 @@ func readStoredToken() (*StoredToken, error) {
 	return readStoredTokenFile()
 }
 
-// readStoredTokenFile reads the login stored in ~/.juliahub.
+// readStoredTokenFile reads the stored login for the server in ~/.juliahub,
+// from that server's auth.toml in the Julia depot. A login that an older jh
+// stored in ~/.juliahub itself is first moved there.
 func readStoredTokenFile() (*StoredToken, error) {
-	configPath := getConfigFilePath()
-	file, err := os.Open(configPath)
+	legacy, err := readLegacyLogin()
 	if err != nil {
-		return nil, fmt.Errorf("failed to open config file: %w", err)
+		return nil, err
 	}
-	defer file.Close()
-
-	token := &StoredToken{}
-	scanner := bufio.NewScanner(file)
-
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
-		}
-
-		if strings.HasPrefix(line, "server=") {
-			token.Server = strings.TrimPrefix(line, "server=")
-		} else if strings.HasPrefix(line, "access_token=") {
-			token.AccessToken = strings.TrimPrefix(line, "access_token=")
-		} else if strings.HasPrefix(line, "refresh_token=") {
-			token.RefreshToken = strings.TrimPrefix(line, "refresh_token=")
-		} else if strings.HasPrefix(line, "token_type=") {
-			token.TokenType = strings.TrimPrefix(line, "token_type=")
-		} else if strings.HasPrefix(line, "id_token=") {
-			token.IDToken = strings.TrimPrefix(line, "id_token=")
-		} else if strings.HasPrefix(line, "expires_in=") {
-			fmt.Sscanf(line, "expires_in=%d", &token.ExpiresIn)
-		} else if strings.HasPrefix(line, "name=") {
-			token.Name = strings.TrimPrefix(line, "name=")
-		} else if strings.HasPrefix(line, "email=") {
-			token.Email = strings.TrimPrefix(line, "email=")
+	if legacy != nil {
+		if err := migrateLegacyLogin(legacy); err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: could not move the login in %s to Julia's auth.toml: %v\n", getConfigFilePath(), err)
+			return legacy, nil
 		}
 	}
-
-	if err := scanner.Err(); err != nil {
-		return nil, fmt.Errorf("failed to read config file: %w", err)
+	server, err := readConfigFileServer()
+	if err != nil {
+		return nil, err
 	}
-
-	if token.AccessToken == "" {
-		return nil, fmt.Errorf("no access token found in config")
-	}
-
-	return token, nil
+	return readServerToken(server)
 }
 
 // authServerCache remembers discovered auth (dex) hosts for this process.
@@ -537,14 +510,18 @@ func postTokenForm(client *http.Client, tokenURL string, form url.Values) (*Toke
 	return &token, nil
 }
 
-// refreshToken exchanges stored's refresh token at the dex host named by its
-// access token's issuer (falling back to discovery).
-func refreshToken(stored *StoredToken) (*TokenResponse, error) {
+// refreshToken exchanges stored's refresh token for a new login: at its
+// refresh_url as Pkg does, or, for a login without one or with a dex
+// refresh_url (older jh versions), at the dex host named by its access
+// token's issuer (falling back to discovery).
+func refreshToken(stored *StoredToken) (*StoredToken, error) {
+	if stored.RefreshURL != "" && !isDexTokenURL(stored.RefreshURL) {
+		return renewToken(stored)
+	}
 	rememberAuthServerFromToken(stored.Server, stored.AccessToken)
 	tokenURL := fmt.Sprintf("https://%s/dex/token", authServerFor(stored.Server))
 
-	client := &http.Client{Timeout: 30 * time.Second}
-	token, err := postTokenForm(client, tokenURL, url.Values{
+	token, err := postTokenForm(refreshHTTPClient, tokenURL, url.Values{
 		"client_id":     {"device"},
 		"grant_type":    {"refresh_token"},
 		"refresh_token": {stored.RefreshToken},
@@ -562,7 +539,17 @@ func refreshToken(stored *StoredToken) (*TokenResponse, error) {
 		return nil, fmt.Errorf("no access token in refresh response")
 	}
 
-	return token, nil
+	t := storedFromTokenResponse(stored.Server, *token)
+	if t.RefreshToken == "" {
+		t.RefreshToken = stored.RefreshToken
+	}
+	if t.Name == "" {
+		t.Name = stored.Name
+	}
+	if t.Email == "" {
+		t.Email = stored.Email
+	}
+	return t, nil
 }
 
 // noValidTokenError marks a failure to get a token that trying again cannot
@@ -634,62 +621,10 @@ func validToken(force bool) (*StoredToken, error) {
 		}
 		return nil, fmt.Errorf("failed to refresh token: %w", err)
 	}
-
-	// Save the refreshed token
-	err = writeTokenToConfig(storedToken.Server, *refreshedToken)
-	if err != nil {
+	if err := createJuliaAuthFile(refreshedToken.Server, refreshedToken); err != nil {
 		return nil, fmt.Errorf("failed to save refreshed token: %w", err)
 	}
-
-	// Return the updated token
-	updatedToken := &StoredToken{
-		AccessToken:  refreshedToken.AccessToken,
-		RefreshToken: refreshedToken.RefreshToken,
-		TokenType:    refreshedToken.TokenType,
-		ExpiresIn:    refreshedToken.ExpiresIn,
-		IDToken:      refreshedToken.IDToken,
-		Server:       storedToken.Server,
-		Name:         storedToken.Name,
-		Email:        storedToken.Email,
-	}
-
-	// Extract name and email from new ID token if available
-	if refreshedToken.IDToken != "" {
-		if claims, err := decodeJWT(refreshedToken.IDToken); err == nil {
-			if claims.Name != "" {
-				updatedToken.Name = claims.Name
-			}
-			if claims.Email != "" {
-				updatedToken.Email = claims.Email
-			}
-		}
-	}
-
-	// Update Julia credentials after token refresh
-	// We ignore errors here to avoid breaking token operations if Julia setup fails
-	_ = updateJuliaCredentialsIfNeeded(storedToken.Server, updatedToken)
-
-	return updatedToken, nil
-}
-
-// updateJuliaCredentialsIfNeeded updates Julia credentials if the auth file exists
-// This is called after token refresh to keep credentials in sync
-func updateJuliaCredentialsIfNeeded(server string, token *StoredToken) error {
-	// Determine Julia depot path
-	depotPath, err := getJuliaDepotPath()
-	if err != nil {
-		return err
-	}
-
-	// Check if the auth.toml file exists
-	authFilePath := filepath.Join(depotPath, "servers", server, "auth.toml")
-	if _, err := os.Stat(authFilePath); os.IsNotExist(err) {
-		// File doesn't exist, so user hasn't used Julia integration yet
-		return nil
-	}
-
-	// File exists, update it
-	return createJuliaAuthFile(server, token)
+	return refreshedToken, nil
 }
 
 func formatTokenInfo(token *StoredToken) string {

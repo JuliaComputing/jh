@@ -49,7 +49,6 @@ func TestCreateJuliaAuthFile(t *testing.T) {
 	}
 
 	t.Run("writes auth.toml for a custom server", func(t *testing.T) {
-		stubAuthDiscovery(t, func(server string) string { return server })
 		if err := createJuliaAuthFile("nightly.juliahub.dev", token); err != nil {
 			t.Fatalf("createJuliaAuthFile: %v", err)
 		}
@@ -63,7 +62,7 @@ func TestCreateJuliaAuthFile(t *testing.T) {
 			`id_token = "` + token.IDToken + `"`,
 			`access_token = "access-xyz"`,
 			`refresh_token = "refresh-xyz"`,
-			`refresh_url = "https://nightly.juliahub.dev/dex/token"`,
+			`refresh_url = "https://nightly.juliahub.dev/auth/renew/token.toml/device/"`,
 			`expires_at = 1893456000`,
 			`user_name = "ab"`,
 		} {
@@ -73,46 +72,26 @@ func TestCreateJuliaAuthFile(t *testing.T) {
 		}
 	})
 
-	t.Run("JuliaHub.com-style server uses its auth. host", func(t *testing.T) {
-		stubAuthDiscovery(t, func(server string) string { return "auth." + server })
-		if err := createJuliaAuthFile("nightly-juliahub.juliahub.dev", token); err != nil {
+	t.Run("keeps the token's refresh_url and quotes strings", func(t *testing.T) {
+		withURL := *token
+		withURL.RefreshURL = "https://other.example.com/renew"
+		withURL.Name = `A "B" \ C`
+		if err := createJuliaAuthFile("localhost:8443", &withURL); err != nil {
 			t.Fatalf("createJuliaAuthFile: %v", err)
 		}
-		data, err := os.ReadFile(filepath.Join(depot, "servers", "nightly-juliahub.juliahub.dev", "auth.toml"))
+		// Pkg's directory name for a server with a port.
+		path := filepath.Join(depot, "servers", "localhost_8443", "auth.toml")
+		data, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := `refresh_url = "https://auth.nightly-juliahub.juliahub.dev/dex/token"`; !strings.Contains(string(data), want) {
-			t.Errorf("auth.toml missing %q\n---\n%s", want, data)
-		}
-	})
-
-	t.Run("the token's issuer names the refresh host without probing", func(t *testing.T) {
-		stubAuthDiscovery(t, func(server string) string {
-			t.Errorf("discovery probed %s although the token names its issuer", server)
-			return server
-		})
-		withIssuer := *token
-		withIssuer.AccessToken = makeJWT(t, JWTClaims{Issuer: "https://auth.com-style.juliahub.dev/dex"})
-		if err := createJuliaAuthFile("com-style.juliahub.dev", &withIssuer); err != nil {
-			t.Fatalf("createJuliaAuthFile: %v", err)
-		}
-		data, err := os.ReadFile(filepath.Join(depot, "servers", "com-style.juliahub.dev", "auth.toml"))
+		got, err := parseServerToken("localhost:8443", path, string(data))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := `refresh_url = "https://auth.com-style.juliahub.dev/dex/token"`; !strings.Contains(string(data), want) {
-			t.Errorf("auth.toml missing %q\n---\n%s", want, data)
-		}
-	})
-
-	t.Run("juliahub.com uses the auth.juliahub.com refresh host", func(t *testing.T) {
-		if err := createJuliaAuthFile("juliahub.com", token); err != nil {
-			t.Fatalf("createJuliaAuthFile: %v", err)
-		}
-		data, _ := os.ReadFile(filepath.Join(depot, "servers", "juliahub.com", "auth.toml"))
-		if !strings.Contains(string(data), `refresh_url = "https://auth.juliahub.com/dex/token"`) {
-			t.Errorf("expected auth.juliahub.com refresh url, got:\n%s", data)
+		if got.RefreshURL != withURL.RefreshURL || got.Name != withURL.Name || got.RefreshToken != "refresh-xyz" ||
+			got.AccessToken != "access-xyz" || got.Email != "a@b.com" || got.ExpiresIn != 3600 {
+			t.Errorf("round trip: %+v", got)
 		}
 	})
 

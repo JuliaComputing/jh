@@ -1,6 +1,9 @@
 package main
 
 import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,12 +11,20 @@ import (
 	"time"
 )
 
-func seedLogin(t *testing.T, config string) {
+// seedLogins stores a login (refresh token "ref-<server>") for each server
+// and makes the first one the configured server.
+func seedLogins(t *testing.T, servers ...string) {
 	t.Helper()
 	clearTokenEnv(t)
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	if err := os.WriteFile(filepath.Join(home, ".juliahub"), []byte(config), 0o600); err != nil {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("JULIA_DEPOT_PATH", t.TempDir())
+	idt := makeJWT(t, JWTClaims{ExpiresAt: time.Now().Add(time.Hour).Unix()})
+	for _, s := range servers {
+		if err := createJuliaAuthFile(s, &StoredToken{AccessToken: idt, IDToken: idt, RefreshToken: "ref-" + s}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writeConfigFile(servers[0]); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -31,20 +42,28 @@ func TestAuthRefreshServerFlag(t *testing.T) {
 }
 
 func TestTokenToRefresh(t *testing.T) {
-	seedLogin(t, "server=mycompany.juliahub.com\naccess_token=acc\nrefresh_token=ref\nid_token=idt\n")
+	seedLogins(t, "mycompany.juliahub.com", "other.juliahub.com")
 
-	// Without --server, and with --server naming the stored login's server
-	// in full, as a short name or in other letter case, the stored login is
-	// refreshed.
-	for _, server := range []string{"", "mycompany.juliahub.com", "mycompany", "MyCompany.JuliaHub.com"} {
+	// Without --server, the configured server's login; with it, the named
+	// server's (in full, as a short name or in other letter case).
+	for server, want := range map[string]string{
+		"":                       "mycompany.juliahub.com",
+		"mycompany.juliahub.com": "mycompany.juliahub.com",
+		"other":                  "other.juliahub.com",
+		"Other.JuliaHub.com":     "other.juliahub.com",
+	} {
 		tok, err := tokenToRefresh(server, server != "")
 		if err != nil {
 			t.Errorf("tokenToRefresh(%q): %v", server, err)
 			continue
 		}
-		if tok.Server != "mycompany.juliahub.com" || tok.RefreshToken != "ref" {
-			t.Errorf("tokenToRefresh(%q) = %+v", server, tok)
+		if tok.Server != want || tok.RefreshToken != "ref-"+want {
+			t.Errorf("tokenToRefresh(%q) = %+v, want the login for %s", server, tok, want)
 		}
+	}
+	// --server does not change the configured server.
+	if s, _ := readConfigFileServer(); s != "mycompany.juliahub.com" {
+		t.Errorf("configured server = %q", s)
 	}
 
 	// An empty --server is refused rather than taken as no --server.
@@ -54,20 +73,20 @@ func TestTokenToRefresh(t *testing.T) {
 		}
 	}
 
-	// Another server is refused, with how to log in to it.
-	_, err := tokenToRefresh("other", true)
-	if err == nil {
-		t.Fatal("a login for another server must not be refreshed")
-	}
-	for _, want := range []string{"mycompany.juliahub.com", "other.juliahub.com", "jh auth login -s other.juliahub.com"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("error %q does not mention %q", err, want)
-		}
+	// A server without a login, with how to log in to it.
+	if _, err := tokenToRefresh("third", true); err == nil || !strings.Contains(err.Error(), "jh auth login -s third.juliahub.com") {
+		t.Errorf("no login for the server: %v", err)
 	}
 }
 
 func TestTokenToRefreshUnrefreshable(t *testing.T) {
-	seedLogin(t, "server=juliahub.com\naccess_token=acc\nid_token=idt\n")
+	clearTokenEnv(t)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("JULIA_DEPOT_PATH", t.TempDir())
+	idt := makeJWT(t, JWTClaims{ExpiresAt: time.Now().Add(time.Hour).Unix()})
+	if err := writeTokenToConfig("juliahub.com", TokenResponse{AccessToken: idt, IDToken: idt}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := tokenToRefresh("juliahub", true); err == nil || !strings.Contains(err.Error(), "no refresh token") {
 		t.Errorf("login without a refresh token: %v", err)
 	}
@@ -79,10 +98,79 @@ func TestTokenToRefreshUnrefreshable(t *testing.T) {
 			t.Errorf("tokenToRefresh(%q) with an env token: %v", server, err)
 		}
 	}
+}
 
+func TestRefreshTokenAtRefreshURL(t *testing.T) {
+	newIDT := makeJWT(t, JWTClaims{ExpiresAt: time.Now().Add(2 * time.Hour).Unix(), Name: "New Name", Email: "n@e.w"})
+	var auth []string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth = append(auth, r.Method+" "+r.URL.Path+" "+r.Header.Get("Authorization"))
+		if r.Header.Get("Authorization") != "Bearer good" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		// JuliaHub's renew endpoint; this one omits the (unrotated) refresh token.
+		fmt.Fprintf(w, "access_token = %q\nid_token = %q\nexpires_in = 7200\nuser_email = \"n@e.w\"\nname = \"New Name\"\n", newIDT, newIDT)
+	}))
+	defer srv.Close()
+	old := refreshHTTPClient
+	refreshHTTPClient = srv.Client()
+	t.Cleanup(func() { refreshHTTPClient = old })
+
+	stored := &StoredToken{Server: "jh.example.com", RefreshToken: "good", RefreshURL: srv.URL + "/auth/renew/token.toml/device/"}
+	got, err := refreshToken(stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "GET /auth/renew/token.toml/device/ Bearer good"; len(auth) != 1 || auth[0] != want {
+		t.Errorf("requests = %q, want [%q]", auth, want)
+	}
+	if got.IDToken != newIDT || got.AccessToken != newIDT || got.RefreshToken != "good" || got.RefreshURL != stored.RefreshURL ||
+		got.Server != "jh.example.com" || got.Name != "New Name" || got.Email != "n@e.w" || got.ExpiresIn != 7200 {
+		t.Errorf("refreshed = %+v", got)
+	}
+
+	stored.RefreshToken = "revoked"
+	if _, err := refreshToken(stored); !isNoValidToken(err) {
+		t.Errorf("a refused refresh token: isNoValidToken(%v) = false", err)
+	}
+
+	stored.RefreshURL = strings.Replace(stored.RefreshURL, "https://", "http://", 1)
+	n := len(auth)
+	if _, err := refreshToken(stored); err == nil || !strings.Contains(err.Error(), "not an https URL") || len(auth) != n {
+		t.Errorf("an http refresh_url: %v (%d requests)", err, len(auth)-n)
+	}
+}
+
+func TestEnsureValidTokenRefreshesAuthFile(t *testing.T) {
 	clearTokenEnv(t)
 	t.Setenv("HOME", t.TempDir())
-	if _, err := tokenToRefresh("juliahub.com", true); err == nil || !strings.Contains(err.Error(), "failed to read stored token") {
-		t.Errorf("no login: %v", err)
+	depot := t.TempDir()
+	t.Setenv("JULIA_DEPOT_PATH", depot)
+	newIDT := makeJWT(t, JWTClaims{ExpiresAt: time.Now().Add(2 * time.Hour).Unix()})
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "access_token = %q\nid_token = %q\nrefresh_token = \"rotated\"\n", newIDT, newIDT)
+	}))
+	defer srv.Close()
+	old := refreshHTTPClient
+	refreshHTTPClient = srv.Client()
+	t.Cleanup(func() { refreshHTTPClient = old })
+
+	expired := makeJWT(t, JWTClaims{ExpiresAt: time.Now().Add(-time.Hour).Unix()})
+	if err := createJuliaAuthFile("jh.example.com", &StoredToken{
+		AccessToken: expired, IDToken: expired, RefreshToken: "ref", RefreshURL: srv.URL + "/renew",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeConfigFile("jh.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	tok, err := ensureValidToken()
+	if err != nil || tok.IDToken != newIDT || tok.RefreshToken != "rotated" {
+		t.Fatalf("ensureValidToken = %+v, %v", tok, err)
+	}
+	data, err := os.ReadFile(filepath.Join(depot, "servers", "jh.example.com", "auth.toml"))
+	if err != nil || !strings.Contains(string(data), `refresh_token = "rotated"`) || !strings.Contains(string(data), `id_token = "`+newIDT+`"`) {
+		t.Errorf("auth.toml after refresh (%v):\n%s", err, data)
 	}
 }

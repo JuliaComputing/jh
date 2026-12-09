@@ -18,9 +18,8 @@ import (
 // token.toml), but any JuliaHub ID token works until it expires. Such a token
 // cannot be refreshed: jh uses it as is and fails once it has expired.
 //
-// When a token is set in the environment it takes precedence over the login
-// stored in ~/.juliahub, and ~/.juliahub is neither read for the token nor
-// written.
+// When a token is set in the environment it takes precedence over the stored
+// login, which is then neither read nor written.
 const (
 	// envToken holds the token itself: the JWT, or the whole token.toml.
 	envToken = "JULIAHUB_TOKEN"
@@ -205,7 +204,7 @@ func errExpiredUnrefreshable(t *StoredToken) error {
 const maxTokenInput = 1 << 20
 
 // loginWithToken stores a long-term token read from r (the JWT, or a
-// token.toml) in ~/.juliahub as the login for server, or, when server is "",
+// token.toml) as the login for server (its auth.toml), made the active server, or, when server is "",
 // for the server named by the token's issuer (falling back to the configured
 // server). It refuses an expired token.
 func loginWithToken(r io.Reader, server string) error {
