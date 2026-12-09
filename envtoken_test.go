@@ -15,6 +15,8 @@ func clearTokenEnv(t *testing.T) {
 	for _, v := range []string{envToken, envTokenFile, envServer, envHost, envPkgServer} {
 		t.Setenv(v, "")
 	}
+	// Logins live in the Julia depot: keep tests away from the real one.
+	t.Setenv("JULIA_DEPOT_PATH", t.TempDir())
 }
 
 // longTermJWT is a token shaped like the platform's long-term tokens.
