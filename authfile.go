@@ -307,9 +307,14 @@ func renewToken(stored *StoredToken) (*StoredToken, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: reading the response: %w", errTokenEndpointUnavailable, err)
 	}
+	// A server older than the renew endpoint may answer its path with
+	// 400/401/403 from its auth middleware; dex then still takes the token.
+	refusedUnknownPath := stored.RefreshURL == deviceRenewURL(stored.Server) &&
+		(resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized ||
+			resp.StatusCode == http.StatusForbidden)
 	switch {
 	case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed ||
-		resp.StatusCode == http.StatusNotImplemented:
+		resp.StatusCode == http.StatusNotImplemented || refusedUnknownPath:
 		return nil, fmt.Errorf("%w at %s (HTTP %d)", errRenewUnsupported, stored.RefreshURL, resp.StatusCode)
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
 		return nil, &noValidTokenError{fmt.Errorf("failed to refresh token: %s refused it (HTTP %d)", u.Host, resp.StatusCode)}

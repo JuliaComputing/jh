@@ -167,6 +167,9 @@ func TestRefreshTokenFallsBackToDex(t *testing.T) {
 	for name, renew := range map[string]http.HandlerFunc{
 		"missing endpoint": func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) },
 		"login page":       func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("<html><body>Log in</body></html>")) },
+		"unknown path refused": func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var dexForms []string
