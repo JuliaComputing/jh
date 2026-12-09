@@ -737,3 +737,30 @@ func TestLegacyLoginOutsideDefaultDepotKeepsNewerDepotLogin(t *testing.T) {
 		t.Errorf("readStoredTokenFile = %+v, %v; want the depot's newer login", tok, err)
 	}
 }
+
+func TestLegacyLoginBeatsCopiedEnvToken(t *testing.T) {
+	for _, depot := range []string{"default", "other"} {
+		t.Run(depot, func(t *testing.T) {
+			clearTokenEnv(t)
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			if depot == "default" {
+				t.Setenv("JULIA_DEPOT_PATH", "")
+			}
+			login := makeJWT(t, JWTClaims{ExpiresAt: time.Now().Add(time.Hour).Unix()})
+			config := "server=jh.example.com\naccess_token=" + login + "\nrefresh_token=legacy\nid_token=" + login + "\n"
+			if err := os.WriteFile(filepath.Join(home, ".juliahub"), []byte(config), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			// What jh run with a later-expiring env token wrote.
+			env := makeJWT(t, JWTClaims{ExpiresAt: time.Now().Add(24 * time.Hour).Unix()})
+			if err := createJuliaAuthFile("jh.example.com", &StoredToken{AccessToken: env, IDToken: env}); err != nil {
+				t.Fatal(err)
+			}
+			tok, err := readStoredTokenFile()
+			if err != nil || tok.RefreshToken != "legacy" {
+				t.Errorf("readStoredTokenFile = %+v, %v; want the legacy login", tok, err)
+			}
+		})
+	}
+}

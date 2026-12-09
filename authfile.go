@@ -248,7 +248,7 @@ func migrateLegacyLogin(legacy *StoredToken) error {
 	// Decided at the moment of writing, so a concurrent migration or refresh
 	// is not overwritten with the older login.
 	err := writeJuliaAuthFile(legacy.Server, legacy, func(current *StoredToken) bool {
-		return tokenExpiry(current) >= tokenExpiry(legacy)
+		return tokenExpiry(current) == tokenExpiry(legacy) || supersedes(current, legacy)
 	})
 	if err != nil {
 		return err
@@ -306,6 +306,14 @@ func saveLogin(t *StoredToken) error {
 		}
 	}
 	return nil
+}
+
+// supersedes reports whether the depot's login current replaces legacy: it
+// expires later and, unless legacy cannot be refreshed either, can be
+// refreshed (so a copied environment token never does).
+func supersedes(current, legacy *StoredToken) bool {
+	return tokenExpiry(current) > tokenExpiry(legacy) &&
+		(current.RefreshToken != "" || legacy.RefreshToken == "")
 }
 
 // tokenExpiry is the exp claim of t's ID token, or 0 if it has none.

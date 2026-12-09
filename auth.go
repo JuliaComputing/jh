@@ -155,7 +155,7 @@ func readStoredTokenFile() (*StoredToken, error) {
 		}
 		if !moved {
 			// The depot's login wins if it is newer (Pkg's own, or a copy Pkg refreshed).
-			if current, err := readServerToken(legacy.Server); err == nil && tokenExpiry(current) > tokenExpiry(legacy) {
+			if current, err := readServerToken(legacy.Server); err == nil && supersedes(current, legacy) {
 				return current, nil
 			}
 			return legacy, nil
