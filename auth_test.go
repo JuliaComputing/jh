@@ -704,4 +704,17 @@ func TestLegacyLoginOutsideDefaultDepot(t *testing.T) {
 	if err != nil || tok.RefreshToken != "rotated" {
 		t.Errorf("Julia's copy: %+v, %v", tok, err)
 	}
+
+	// A later refresh (jh auth refresh) also updates Julia's copy.
+	legacy, err := readStoredTokenFile()
+	if err != nil || !legacy.legacy {
+		t.Fatalf("readStoredTokenFile = %+v, %v; want the legacy login", legacy, err)
+	}
+	legacy.RefreshToken = "again"
+	if err := saveLogin(legacy); err != nil {
+		t.Fatal(err)
+	}
+	if tok, err := readServerToken("jh.example.com"); err != nil || tok.RefreshToken != "again" {
+		t.Errorf("Julia's copy after a second refresh: %+v, %v", tok, err)
+	}
 }

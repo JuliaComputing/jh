@@ -296,7 +296,16 @@ func saveLogin(t *StoredToken) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), path)
+	if err := os.Rename(f.Name(), path); err != nil {
+		return err
+	}
+	// Julia's copy (setupJuliaCredentials) holds the refresh token just used.
+	if julia, err := juliaAuthFilePath(t.Server); err == nil {
+		if _, err := os.Stat(julia); err == nil {
+			return createJuliaAuthFile(t.Server, t)
+		}
+	}
+	return nil
 }
 
 // tokenExpiry is the exp claim of t's ID token, or 0 if it has none.
