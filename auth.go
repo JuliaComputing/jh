@@ -525,8 +525,10 @@ func refreshToken(stored *StoredToken) (*StoredToken, error) {
 		if err != nil {
 			return nil, err
 		}
-		// Go straight to dex next time.
-		t.RefreshURL = fmt.Sprintf("https://%s/dex/token", authServerFor(stored.Server))
+		// Keep the refresh_url Pkg uses: a dex URL would stop Pkg from
+		// refreshing, and the endpoint may be missing only for now (a deploy,
+		// a maintenance page).
+		t.RefreshURL = stored.RefreshURL
 		return t, nil
 	}
 	return refreshAtDex(stored)

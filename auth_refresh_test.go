@@ -193,7 +193,7 @@ func TestRefreshTokenFallsBackToDex(t *testing.T) {
 			if want := "client_id=device&grant_type=refresh_token&refresh_token=ref"; len(dexForms) != 1 || dexForms[0] != want {
 				t.Errorf("dex requests = %q, want [%q]", dexForms, want)
 			}
-			if got.IDToken != newIDT || got.RefreshToken != "rotated" || got.RefreshURL != srv.URL+"/dex/token" || got.Email != "n@e.w" {
+			if got.IDToken != newIDT || got.RefreshToken != "rotated" || got.RefreshURL != deviceRenewURL(host) || got.Email != "n@e.w" {
 				t.Errorf("refreshed = %+v", got)
 			}
 		})
