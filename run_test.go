@@ -146,3 +146,22 @@ func TestSetupJuliaCredentialsEnvTokenKeepsStoredLogin(t *testing.T) {
 		t.Errorf("stored login after jh run with an env token: %+v, %v", tok, err)
 	}
 }
+
+func TestSetupJuliaCredentialsReplacesEarlierEnvToken(t *testing.T) {
+	clearTokenEnv(t)
+	t.Setenv("HOME", t.TempDir())
+	if err := writeConfigFile("jh.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []time.Duration{time.Hour, 2 * time.Hour} {
+		tok := longTermJWT(t, "https://jh.example.com/dex", time.Now().Add(d))
+		t.Setenv(envToken, tok)
+		if err := setupJuliaCredentials(); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv(envToken, "")
+		if got, err := readStoredToken(); err != nil || got.AccessToken != tok {
+			t.Errorf("after jh run with token %d: %+v, %v", d/time.Hour, got, err)
+		}
+	}
+}

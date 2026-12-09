@@ -168,7 +168,9 @@ func setupJuliaCredentials() error {
 	if err != nil {
 		return err
 	}
-	if _, err := os.Stat(path); err == nil {
+	// A login without a refresh token (such as one written here from an earlier
+	// environment token) has nothing to lose, so it is replaced.
+	if stored, err := readServerToken(server); err == nil && stored.RefreshToken != "" {
 		fmt.Fprintf(os.Stderr, "Note: Julia uses the stored login in %s, not the token from %s.\n", path, token.Source)
 		return nil
 	}

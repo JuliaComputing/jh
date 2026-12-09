@@ -174,7 +174,7 @@ JULIA_PKG_SERVER):
 
 A token in the environment takes precedence over the stored login, which is
 then not read and never replaced ('jh run' writes the token to Julia's
-auth.toml only for a server without a stored login). Alternatively, store a long-term token as the
+auth.toml only for a server without a stored login with a refresh token). Alternatively, store a long-term token as the
 login with 'jh auth login --with-token'. Long-term tokens are not
 refreshed: when one expires, jh reports it and a new one is needed.`,
 }

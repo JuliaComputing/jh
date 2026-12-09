@@ -20,7 +20,7 @@ import (
 //
 // When a token is set in the environment it takes precedence over the stored
 // login, which is then not read and never replaced: 'jh run' hands the token
-// to Julia only for a server without a stored login.
+// to Julia only for a server without a stored login with a refresh token.
 const (
 	// envToken holds the token itself: the JWT, or the whole token.toml.
 	envToken = "JULIAHUB_TOKEN"
