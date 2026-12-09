@@ -358,7 +358,7 @@ func tokenToRefresh(server string) (*StoredToken, error) {
 	}
 	if server != "" {
 		server = normalizeServer(server)
-		if normalizeServer(storedToken.Server) != server {
+		if !strings.EqualFold(normalizeServer(storedToken.Server), server) {
 			return nil, fmt.Errorf("the stored login is for %s, not %s; run 'jh auth login -s %s' to log in to %s", storedToken.Server, server, server, server)
 		}
 	}

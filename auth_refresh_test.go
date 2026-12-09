@@ -34,8 +34,9 @@ func TestTokenToRefresh(t *testing.T) {
 	seedLogin(t, "server=mycompany.juliahub.com\naccess_token=acc\nrefresh_token=ref\nid_token=idt\n")
 
 	// Without --server, and with --server naming the stored login's server
-	// in full or as a short name, the stored login is refreshed.
-	for _, server := range []string{"", "mycompany.juliahub.com", "mycompany"} {
+	// in full, as a short name or in other letter case, the stored login is
+	// refreshed.
+	for _, server := range []string{"", "mycompany.juliahub.com", "mycompany", "MyCompany.JuliaHub.com"} {
 		tok, err := tokenToRefresh(server)
 		if err != nil {
 			t.Errorf("tokenToRefresh(%q): %v", server, err)
