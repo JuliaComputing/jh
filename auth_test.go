@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -128,8 +129,8 @@ func TestReadStoredTokenMigratesLegacyLogin(t *testing.T) {
 	clearTokenEnv(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	depot := t.TempDir()
-	t.Setenv("JULIA_DEPOT_PATH", depot)
+	t.Setenv("JULIA_DEPOT_PATH", "") // migration is into ~/.julia only
+	depot := filepath.Join(home, ".julia")
 	idt := makeJWT(t, JWTClaims{ExpiresAt: time.Now().Add(time.Hour).Unix(), Name: "A B", Email: "a@b.com"})
 	config := strings.Join([]string{
 		"server=nightly.juliahub.dev",
@@ -176,7 +177,7 @@ func TestReadStoredTokenMigrationKeepsNewerLogin(t *testing.T) {
 			clearTokenEnv(t)
 			home := t.TempDir()
 			t.Setenv("HOME", home)
-			t.Setenv("JULIA_DEPOT_PATH", t.TempDir())
+			t.Setenv("JULIA_DEPOT_PATH", "")
 			if err := createJuliaAuthFile("jh.example.com", &StoredToken{AccessToken: tc.authTOML, IDToken: tc.authTOML, RefreshToken: "from-auth.toml"}); err != nil {
 				t.Fatal(err)
 			}
@@ -665,5 +666,42 @@ func TestRequestDeviceCodeWithRetryDoesNotRetryRequestErrors(t *testing.T) {
 				t.Errorf("err = %v after %d attempts, want one attempt and an error", err, attempts)
 			}
 		})
+	}
+}
+
+func TestLegacyLoginOutsideDefaultDepot(t *testing.T) {
+	clearTokenEnv(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	depot := t.TempDir()
+	t.Setenv("JULIA_DEPOT_PATH", depot)
+	expired := makeJWT(t, JWTClaims{ExpiresAt: time.Now().Add(-time.Hour).Unix()})
+	config := "server=jh.example.com\naccess_token=" + expired + "\nrefresh_token=old\nid_token=" + expired + "\n"
+	if err := os.WriteFile(filepath.Join(home, ".juliahub"), []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	newIDT := makeJWT(t, JWTClaims{ExpiresAt: time.Now().Add(time.Hour).Unix()})
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"access_token":%q,"id_token":%q,"refresh_token":"rotated"}`, newIDT, newIDT)
+	}))
+	defer srv.Close()
+	old := refreshHTTPClient
+	refreshHTTPClient = srv.Client()
+	t.Cleanup(func() { refreshHTTPClient = old })
+	host := strings.TrimPrefix(srv.URL, "https://")
+	stubAuthDiscovery(t, func(string) string { return host })
+
+	// A login is not moved into a depot other than ~/.julia: it stays in
+	// ~/.juliahub, its refresh is saved there and Julia gets a copy.
+	if err := setupJuliaCredentials(); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(filepath.Join(home, ".juliahub"))
+	if !strings.Contains(string(data), "refresh_token=rotated") || !strings.Contains(string(data), "id_token="+newIDT) {
+		t.Errorf("~/.juliahub after refresh:\n%s", data)
+	}
+	tok, err := readServerToken("jh.example.com")
+	if err != nil || tok.RefreshToken != "rotated" {
+		t.Errorf("Julia's copy: %+v, %v", tok, err)
 	}
 }

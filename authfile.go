@@ -231,6 +231,7 @@ func readLegacyLogin() (*StoredToken, error) {
 	if token.AccessToken == "" {
 		return nil, nil
 	}
+	token.legacy = true
 	if token.Server == "" {
 		token.Server = "juliahub.com"
 	}
@@ -251,6 +252,49 @@ func migrateLegacyLogin(legacy *StoredToken) error {
 		}
 	}
 	return writeConfigFile(legacy.Server)
+}
+
+// usesDefaultDepot reports that logins go to ~/.julia: JULIA_DEPOT_PATH is
+// unset or starts there.
+func usesDefaultDepot() bool {
+	depot, err := getJuliaDepotPath()
+	home, herr := os.UserHomeDir()
+	return err == nil && herr == nil && filepath.Clean(depot) == filepath.Join(home, ".julia")
+}
+
+// saveLogin stores a (refreshed) login where it was read from: the server's
+// auth.toml, or ~/.juliahub for a login not moved from there.
+func saveLogin(t *StoredToken) error {
+	if !t.legacy {
+		return createJuliaAuthFile(t.Server, t)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "server=%s\n", t.Server)
+	for _, kv := range [][2]string{
+		{"access_token", t.AccessToken}, {"token_type", t.TokenType}, {"refresh_token", t.RefreshToken},
+		{"id_token", t.IDToken}, {"name", t.Name}, {"email", t.Email},
+	} {
+		if kv[1] != "" {
+			fmt.Fprintf(&b, "%s=%s\n", kv[0], kv[1])
+		}
+	}
+	if t.ExpiresIn != 0 {
+		fmt.Fprintf(&b, "expires_in=%d\n", t.ExpiresIn)
+	}
+	path := getConfigFilePath()
+	f, err := os.CreateTemp(filepath.Dir(path), ".juliahub.tmp.*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if _, err := f.WriteString(b.String()); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
 }
 
 // tokenExpiry is the exp claim of t's ID token, or 0 if it has none.

@@ -130,6 +130,14 @@ func setupJuliaCredentials() error {
 		return fmt.Errorf("authentication required: %w", err)
 	}
 
+	if token.legacy {
+		// Not moved to auth.toml (see readStoredTokenFile): give Julia a copy,
+		// as older jh versions did.
+		if err := createJuliaAuthFile(server, token); err != nil {
+			return fmt.Errorf("failed to create Julia auth file: %w", err)
+		}
+		return nil
+	}
 	if token.Source == "" {
 		// Rewriting the stored login could undo a refresh Pkg made meanwhile.
 		return nil

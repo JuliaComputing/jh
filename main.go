@@ -264,7 +264,8 @@ configured server.`,
 			fmt.Printf("Failed to refresh token: %v\n", err)
 			os.Exit(1)
 		}
-		if err := createJuliaAuthFile(refreshedToken.Server, refreshedToken); err != nil {
+		refreshedToken.legacy = storedToken.legacy
+		if err := saveLogin(refreshedToken); err != nil {
 			fmt.Printf("Failed to save refreshed token: %v\n", err)
 			os.Exit(1)
 		}

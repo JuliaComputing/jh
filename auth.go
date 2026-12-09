@@ -57,6 +57,9 @@ type StoredToken struct {
 	// Source says where a token that is not a stored login came from (e.g.
 	// "JULIAHUB_TOKEN environment variable"); "" for a stored login.
 	Source string
+	// legacy marks a login still kept in ~/.juliahub as older jh versions
+	// did (not moved to auth.toml); saveLogin writes it back there.
+	legacy bool
 }
 
 func decodeJWT(tokenString string) (*JWTClaims, error) {
@@ -140,8 +143,16 @@ func readStoredTokenFile() (*StoredToken, error) {
 		return nil, err
 	}
 	if legacy != nil {
+		if !usesDefaultDepot() {
+			// Moved only into ~/.julia, so a one-off JULIA_DEPOT_PATH (e.g. a
+			// temporary depot) cannot take the login with it.
+			return legacy, nil
+		}
 		if err := migrateLegacyLogin(legacy); err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: could not move the login in %s to Julia's auth.toml: %v\n", getConfigFilePath(), err)
+			if current, err := readServerToken(legacy.Server); err == nil && tokenExpiry(current) > tokenExpiry(legacy) {
+				return current, nil
+			}
 			return legacy, nil
 		}
 	}
@@ -640,7 +651,8 @@ func validToken(force bool) (*StoredToken, error) {
 		}
 		return nil, fmt.Errorf("failed to refresh token: %w", err)
 	}
-	if err := createJuliaAuthFile(refreshedToken.Server, refreshedToken); err != nil {
+	refreshedToken.legacy = storedToken.legacy
+	if err := saveLogin(refreshedToken); err != nil {
 		return nil, fmt.Errorf("failed to save refreshed token: %w", err)
 	}
 	return refreshedToken, nil

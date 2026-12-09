@@ -84,7 +84,7 @@ func TestTokenToRefreshMigratesLegacyLogin(t *testing.T) {
 	clearTokenEnv(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	t.Setenv("JULIA_DEPOT_PATH", t.TempDir())
+	t.Setenv("JULIA_DEPOT_PATH", "")
 	idt := makeJWT(t, JWTClaims{ExpiresAt: time.Now().Add(time.Hour).Unix()})
 	config := "server=jh.example.com\naccess_token=" + idt + "\nrefresh_token=legacy\nid_token=" + idt + "\n"
 	if err := os.WriteFile(filepath.Join(home, ".juliahub"), []byte(config), 0o600); err != nil {
