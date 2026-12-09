@@ -30,14 +30,16 @@ func getJuliaDepotPath() (string, error) {
 }
 
 func createJuliaAuthFile(server string, token *StoredToken) error {
-	return writeJuliaAuthFile(server, token, nil)
+	return writeJuliaAuthFile(server, token, true)
 }
 
-// writeJuliaAuthFile writes token as server's auth.toml. With keep, a file
-// that exists at the moment of writing is replaced only when keep returns
-// false for its login (a missing one is created without replacing one that
-// appears meanwhile).
-func writeJuliaAuthFile(server string, token *StoredToken, keep func(current *StoredToken) bool) error {
+// createJuliaAuthFileIfMissing writes token as server's auth.toml unless one
+// exists at the moment of writing (so one written meanwhile is not replaced).
+func createJuliaAuthFileIfMissing(server string, token *StoredToken) error {
+	return writeJuliaAuthFile(server, token, false)
+}
+
+func writeJuliaAuthFile(server string, token *StoredToken, replace bool) error {
 	authFilePath, err := juliaAuthFilePath(server)
 	if err != nil {
 		return err
@@ -113,17 +115,12 @@ name = %s
 	}
 	tempFile = nil // Prevent defer cleanup
 
-	if keep != nil {
+	if !replace {
 		// Link fails if the file exists (else, e.g. without hard links, rename).
-		switch err := os.Link(tempPath, authFilePath); {
-		case err == nil:
+		err := os.Link(tempPath, authFilePath)
+		if err == nil || os.IsExist(err) {
 			os.Remove(tempPath)
 			return nil
-		case os.IsExist(err):
-			if current, rerr := readServerToken(server); rerr == nil && keep(current) {
-				os.Remove(tempPath)
-				return nil
-			}
 		}
 	}
 
@@ -168,13 +165,11 @@ func setupJuliaCredentials() error {
 	if err != nil {
 		return err
 	}
-	// A login without a refresh token (such as one written here from an earlier
-	// environment token) has nothing to lose, so it is replaced.
-	if stored, err := readServerToken(server); err == nil && stored.RefreshToken != "" {
+	if _, err := os.Stat(path); err == nil {
 		fmt.Fprintf(os.Stderr, "Note: Julia uses the stored login in %s, not the token from %s.\n", path, token.Source)
 		return nil
 	}
-	if err := createJuliaAuthFile(server, token); err != nil {
+	if err := createJuliaAuthFileIfMissing(server, token); err != nil {
 		return fmt.Errorf("failed to create Julia auth file: %w", err)
 	}
 

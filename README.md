@@ -351,7 +351,7 @@ Search the Julia packages indexed on JuliaHub. Every subcommand takes `--json`, 
 
 ## Configuration
 
-`~/.juliahub` (0600) records the active server. The login for each server is stored where Julia's Pkg keeps it, `<depot>/servers/<server>/auth.toml` (the depot is the first entry of `JULIA_DEPOT_PATH`, else `~/.julia`), so `jh` and Julia share one set of tokens and either can refresh them. The login therefore follows `JULIA_DEPOT_PATH`, as Pkg's does. A login stored in `~/.juliahub` by an older `jh` is moved into `~/.julia` the first time it is read; while `JULIA_DEPOT_PATH` points elsewhere it stays in `~/.juliahub` (and `jh run` gives Julia a copy, as before).
+`~/.juliahub` (0600) records the active server. The login for each server is stored where Julia's Pkg keeps it, `<depot>/servers/<server>/auth.toml` (the depot is the first entry of `JULIA_DEPOT_PATH`, else `~/.julia`), so `jh` and Julia share one set of tokens and either can refresh them. The login therefore follows `JULIA_DEPOT_PATH`, as Pkg's does. A login stored in `~/.juliahub` by an older `jh` is moved into `~/.julia` the first time it is read (an existing `auth.toml` is kept instead); while `JULIA_DEPOT_PATH` points elsewhere it stays in `~/.juliahub` (and `jh run` gives Julia a copy, as before).
 
 Default server: `juliahub.com`
 
@@ -367,7 +367,7 @@ In CI, give `jh` a JuliaHub **long-term token** through the environment instead 
 | `JULIAHUB_TOKEN_FILE` | Path to `token.toml` (or to a file holding the token), e.g. a GitLab "file" CI variable. `JULIAHUB_TOKEN` wins if both are set |
 | `JULIAHUB_SERVER` | The server the token is for, e.g. `juliahub.example.com` (`JULIAHUB_HOST` also works; `JULIAHUB_SERVER` wins). Default: the token's issuer, else `JULIA_PKG_SERVER` (unless it is `pkg.julialang.org`) |
 
-A token in the environment takes precedence over the stored login, which is then not read and never replaced, and works with every command. `jh run` writes the Julia `auth.toml` from it only for a server without a stored login (one with a refresh token); otherwise Julia uses the stored login. `jh auth status` shows where the token came from. Long-term tokens are not refreshed: when one expires, `jh` says so and a new token is needed.
+A token in the environment takes precedence over the stored login, which is then not read and never replaced, and works with every command. `jh run` writes the Julia `auth.toml` from it only for a server without an `auth.toml`; an existing one is left as is and Julia uses it. `jh auth status` shows where the token came from. Long-term tokens are not refreshed: when one expires, `jh` says so and a new token is needed.
 
 ```bash
 export JULIAHUB_SERVER=juliahub.example.com

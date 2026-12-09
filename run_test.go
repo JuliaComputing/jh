@@ -147,21 +147,21 @@ func TestSetupJuliaCredentialsEnvTokenKeepsStoredLogin(t *testing.T) {
 	}
 }
 
-func TestSetupJuliaCredentialsReplacesEarlierEnvToken(t *testing.T) {
+func TestSetupJuliaCredentialsEnvTokenOnlyCreatesAuthFile(t *testing.T) {
 	clearTokenEnv(t)
 	t.Setenv("HOME", t.TempDir())
 	if err := writeConfigFile("jh.example.com"); err != nil {
 		t.Fatal(err)
 	}
-	for _, d := range []time.Duration{time.Hour, 2 * time.Hour} {
-		tok := longTermJWT(t, "https://jh.example.com/dex", time.Now().Add(d))
+	first := longTermJWT(t, "https://jh.example.com/dex", time.Now().Add(time.Hour))
+	for _, tok := range []string{first, longTermJWT(t, "https://jh.example.com/dex", time.Now().Add(2*time.Hour))} {
 		t.Setenv(envToken, tok)
 		if err := setupJuliaCredentials(); err != nil {
 			t.Fatal(err)
 		}
 		t.Setenv(envToken, "")
-		if got, err := readStoredToken(); err != nil || got.AccessToken != tok {
-			t.Errorf("after jh run with token %d: %+v, %v", d/time.Hour, got, err)
+		if got, err := readStoredToken(); err != nil || got.AccessToken != first {
+			t.Errorf("auth.toml: %+v, %v; want the first token", got, err)
 		}
 	}
 }
