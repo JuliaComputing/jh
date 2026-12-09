@@ -30,6 +30,14 @@ func getJuliaDepotPath() (string, error) {
 }
 
 func createJuliaAuthFile(server string, token *StoredToken) error {
+	return writeJuliaAuthFile(server, token, nil)
+}
+
+// writeJuliaAuthFile writes token as server's auth.toml. With keep, a file
+// that exists at the moment of writing is replaced only when keep returns
+// false for its login (a missing one is created without replacing one that
+// appears meanwhile).
+func writeJuliaAuthFile(server string, token *StoredToken, keep func(current *StoredToken) bool) error {
 	authFilePath, err := juliaAuthFilePath(server)
 	if err != nil {
 		return err
@@ -104,6 +112,20 @@ name = %s
 		return fmt.Errorf("failed to close temporary auth file: %w", err)
 	}
 	tempFile = nil // Prevent defer cleanup
+
+	if keep != nil {
+		// Link fails if the file exists (else, e.g. without hard links, rename).
+		switch err := os.Link(tempPath, authFilePath); {
+		case err == nil:
+			os.Remove(tempPath)
+			return nil
+		case os.IsExist(err):
+			if current, rerr := readServerToken(server); rerr == nil && keep(current) {
+				os.Remove(tempPath)
+				return nil
+			}
+		}
+	}
 
 	// Atomically rename temp file to final location
 	if err := os.Rename(tempPath, authFilePath); err != nil {

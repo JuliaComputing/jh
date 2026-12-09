@@ -245,11 +245,13 @@ func readLegacyLogin() (*StoredToken, error) {
 // and leaves only the server in ~/.juliahub. When auth.toml already holds a
 // login, the one whose ID token expires later (the more recent one) is kept.
 func migrateLegacyLogin(legacy *StoredToken) error {
-	current, err := readServerToken(legacy.Server)
-	if err != nil || tokenExpiry(legacy) > tokenExpiry(current) {
-		if err := createJuliaAuthFile(legacy.Server, legacy); err != nil {
-			return err
-		}
+	// Decided at the moment of writing, so a concurrent migration or refresh
+	// is not overwritten with the older login.
+	err := writeJuliaAuthFile(legacy.Server, legacy, func(current *StoredToken) bool {
+		return tokenExpiry(current) >= tokenExpiry(legacy)
+	})
+	if err != nil {
+		return err
 	}
 	return writeConfigFile(legacy.Server)
 }
