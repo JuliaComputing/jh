@@ -264,6 +264,23 @@ func tokenExpiry(t *StoredToken) int64 {
 // refreshHTTPClient makes token refresh requests.
 var refreshHTTPClient = &http.Client{Timeout: 30 * time.Second}
 
+// refreshClient is refreshHTTPClient following only https redirects, so a
+// refresh token is never resent in clear (Go keeps the Authorization header,
+// and a 307/308 resends a POST body, on a redirect to the same host).
+func refreshClient() *http.Client {
+	client := *refreshHTTPClient
+	client.CheckRedirect = func(r *http.Request, via []*http.Request) error {
+		if r.URL.Scheme != "https" {
+			return fmt.Errorf("refusing to follow a redirect to %s: not https", r.URL.Redacted())
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
+	return &client
+}
+
 // errRenewUnsupported is returned by renewToken when the server has no renew
 // endpoint at the refresh_url: it is missing, or answers with something
 // other than an auth.toml (such as a login page).
@@ -281,18 +298,7 @@ func renewToken(stored *StoredToken) (*StoredToken, error) {
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+stored.RefreshToken)
-	client := *refreshHTTPClient
-	client.CheckRedirect = func(r *http.Request, via []*http.Request) error {
-		// Go keeps the Authorization header on a redirect to the same host.
-		if r.URL.Scheme != "https" {
-			return fmt.Errorf("refusing to follow a redirect to %s: not https", r.URL.Redacted())
-		}
-		if len(via) >= 10 {
-			return errors.New("stopped after 10 redirects")
-		}
-		return nil
-	}
-	resp, err := client.Do(req)
+	resp, err := refreshClient().Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errTokenEndpointUnavailable, err)
 	}

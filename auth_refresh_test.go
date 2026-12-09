@@ -233,22 +233,29 @@ func TestEnsureValidTokenRefreshesAuthFile(t *testing.T) {
 	}
 }
 
-func TestRenewTokenRefusesHTTPRedirect(t *testing.T) {
+func TestRefreshRefusesHTTPRedirect(t *testing.T) {
 	var plain []string
 	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		plain = append(plain, r.Header.Get("Authorization"))
+		plain = append(plain, r.URL.Path)
 	}))
 	defer httpSrv.Close()
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, httpSrv.URL+"/renew", http.StatusFound)
+		http.Redirect(w, r, httpSrv.URL+r.URL.Path, http.StatusTemporaryRedirect)
 	}))
 	defer srv.Close()
 	old := refreshHTTPClient
 	refreshHTTPClient = srv.Client()
 	t.Cleanup(func() { refreshHTTPClient = old })
+	host := strings.TrimPrefix(srv.URL, "https://")
+	stubAuthDiscovery(t, func(server string) string { return server })
 
-	_, err := renewToken(&StoredToken{Server: "jh.example.com", RefreshToken: "secret", RefreshURL: srv.URL + "/renew"})
-	if err == nil || !strings.Contains(err.Error(), "not https") || len(plain) != 0 {
-		t.Errorf("err = %v, plain-http requests = %q", err, plain)
+	for _, refreshURL := range []string{srv.URL + "/renew", srv.URL + "/dex/token"} {
+		_, err := refreshToken(&StoredToken{Server: host, RefreshToken: "secret", RefreshURL: refreshURL})
+		if err == nil || !strings.Contains(err.Error(), "not https") {
+			t.Errorf("refresh at %s: %v", refreshURL, err)
+		}
+	}
+	if len(plain) != 0 {
+		t.Errorf("plain-http requests: %q", plain)
 	}
 }

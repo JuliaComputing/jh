@@ -538,7 +538,7 @@ func refreshAtDex(stored *StoredToken) (*StoredToken, error) {
 	rememberAuthServerFromToken(stored.Server, stored.AccessToken)
 	tokenURL := fmt.Sprintf("https://%s/dex/token", authServerFor(stored.Server))
 
-	token, err := postTokenForm(refreshHTTPClient, tokenURL, url.Values{
+	token, err := postTokenForm(refreshClient(), tokenURL, url.Values{
 		"client_id":     {"device"},
 		"grant_type":    {"refresh_token"},
 		"refresh_token": {stored.RefreshToken},
