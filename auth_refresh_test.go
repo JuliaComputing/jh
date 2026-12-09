@@ -142,6 +142,44 @@ func TestRefreshTokenAtRefreshURL(t *testing.T) {
 	}
 }
 
+func TestRefreshTokenFallsBackToDex(t *testing.T) {
+	newIDT := makeJWT(t, JWTClaims{ExpiresAt: time.Now().Add(2 * time.Hour).Unix(), Email: "n@e.w"})
+	for name, renew := range map[string]http.HandlerFunc{
+		"missing endpoint": func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) },
+		"login page":       func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("<html><body>Log in</body></html>")) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			var dexForms []string
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/dex/token" {
+					renew(w, r)
+					return
+				}
+				r.ParseForm()
+				dexForms = append(dexForms, r.PostForm.Encode())
+				fmt.Fprintf(w, `{"access_token":%q,"id_token":%q,"refresh_token":"rotated"}`, newIDT, newIDT)
+			}))
+			defer srv.Close()
+			old := refreshHTTPClient
+			refreshHTTPClient = srv.Client()
+			t.Cleanup(func() { refreshHTTPClient = old })
+			host := strings.TrimPrefix(srv.URL, "https://")
+			stubAuthDiscovery(t, func(server string) string { return server })
+
+			got, err := refreshToken(&StoredToken{Server: host, RefreshToken: "ref", RefreshURL: deviceRenewURL(host)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := "client_id=device&grant_type=refresh_token&refresh_token=ref"; len(dexForms) != 1 || dexForms[0] != want {
+				t.Errorf("dex requests = %q, want [%q]", dexForms, want)
+			}
+			if got.IDToken != newIDT || got.RefreshToken != "rotated" || got.RefreshURL != srv.URL+"/dex/token" || got.Email != "n@e.w" {
+				t.Errorf("refreshed = %+v", got)
+			}
+		})
+	}
+}
+
 func TestEnsureValidTokenRefreshesAuthFile(t *testing.T) {
 	clearTokenEnv(t)
 	t.Setenv("HOME", t.TempDir())

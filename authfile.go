@@ -261,6 +261,11 @@ func migrateLegacyLogin(legacy *StoredToken) error {
 // refreshHTTPClient makes token refresh requests.
 var refreshHTTPClient = &http.Client{Timeout: 30 * time.Second}
 
+// errRenewUnsupported is returned by renewToken when the server has no renew
+// endpoint at the refresh_url: it is missing, or answers with something
+// other than an auth.toml (such as a login page).
+var errRenewUnsupported = errors.New("no token renew endpoint")
+
 // renewToken refreshes stored the way Pkg does: a GET of its refresh_url with
 // the refresh token as bearer, answered with a new auth.toml.
 func renewToken(stored *StoredToken) (*StoredToken, error) {
@@ -283,6 +288,9 @@ func renewToken(stored *StoredToken) (*StoredToken, error) {
 		return nil, fmt.Errorf("%w: reading the response: %w", errTokenEndpointUnavailable, err)
 	}
 	switch {
+	case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed ||
+		resp.StatusCode == http.StatusNotImplemented:
+		return nil, fmt.Errorf("%w at %s (HTTP %d)", errRenewUnsupported, stored.RefreshURL, resp.StatusCode)
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
 		return nil, &noValidTokenError{fmt.Errorf("failed to refresh token: %s refused it (HTTP %d)", u.Host, resp.StatusCode)}
 	case resp.StatusCode >= 500:
@@ -292,7 +300,7 @@ func renewToken(stored *StoredToken) (*StoredToken, error) {
 	}
 	t, err := parseServerToken(stored.Server, stored.RefreshURL, string(body))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errRenewUnsupported, err)
 	}
 	if t.RefreshToken == "" {
 		t.RefreshToken = stored.RefreshToken

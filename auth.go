@@ -511,13 +511,30 @@ func postTokenForm(client *http.Client, tokenURL string, form url.Values) (*Toke
 }
 
 // refreshToken exchanges stored's refresh token for a new login: at its
-// refresh_url as Pkg does, or, for a login without one or with a dex
-// refresh_url (older jh versions), at the dex host named by its access
-// token's issuer (falling back to discovery).
+// refresh_url as Pkg does, or, for a login without one, with a dex
+// refresh_url (older jh versions) or on a server without that endpoint, at
+// the dex host named by its access token's issuer (falling back to
+// discovery).
 func refreshToken(stored *StoredToken) (*StoredToken, error) {
 	if stored.RefreshURL != "" && !isDexTokenURL(stored.RefreshURL) {
-		return renewToken(stored)
+		t, err := renewToken(stored)
+		if !errors.Is(err, errRenewUnsupported) {
+			return t, err
+		}
+		t, err = refreshAtDex(stored)
+		if err != nil {
+			return nil, err
+		}
+		// Go straight to dex next time.
+		t.RefreshURL = fmt.Sprintf("https://%s/dex/token", authServerFor(stored.Server))
+		return t, nil
 	}
+	return refreshAtDex(stored)
+}
+
+// refreshAtDex exchanges stored's refresh token at its server's dex token
+// endpoint.
+func refreshAtDex(stored *StoredToken) (*StoredToken, error) {
 	rememberAuthServerFromToken(stored.Server, stored.AccessToken)
 	tokenURL := fmt.Sprintf("https://%s/dex/token", authServerFor(stored.Server))
 
