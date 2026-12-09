@@ -293,7 +293,13 @@ func tokenToRefresh(server string, serverSet bool) (*StoredToken, error) {
 		if strings.TrimSpace(server) == "" {
 			return nil, errors.New("--server is empty")
 		}
-		stored, err = readServerToken(strings.ToLower(normalizeServer(server)))
+		server = normalizeServer(server)
+		if configured, cerr := readConfigFile(); cerr == nil && strings.EqualFold(configured, server) {
+			// Reads the login as it was saved (and migrates one from an older jh).
+			stored, err = readStoredTokenFile()
+		} else {
+			stored, err = readServerToken(server)
+		}
 	} else {
 		stored, err = readStoredTokenFile()
 	}

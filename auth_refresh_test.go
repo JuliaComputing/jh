@@ -45,12 +45,13 @@ func TestTokenToRefresh(t *testing.T) {
 	seedLogins(t, "mycompany.juliahub.com", "other.juliahub.com")
 
 	// Without --server, the configured server's login; with it, the named
-	// server's (in full, as a short name or in other letter case).
+	// server's (in full or as a short name; the configured one also in other
+	// letter case).
 	for server, want := range map[string]string{
 		"":                       "mycompany.juliahub.com",
 		"mycompany.juliahub.com": "mycompany.juliahub.com",
+		"MyCompany.JuliaHub.com": "mycompany.juliahub.com",
 		"other":                  "other.juliahub.com",
-		"Other.JuliaHub.com":     "other.juliahub.com",
 	} {
 		tok, err := tokenToRefresh(server, server != "")
 		if err != nil {
@@ -76,6 +77,25 @@ func TestTokenToRefresh(t *testing.T) {
 	// A server without a login, with how to log in to it.
 	if _, err := tokenToRefresh("third", true); err == nil || !strings.Contains(err.Error(), "jh auth login -s third.juliahub.com") {
 		t.Errorf("no login for the server: %v", err)
+	}
+}
+
+func TestTokenToRefreshMigratesLegacyLogin(t *testing.T) {
+	clearTokenEnv(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("JULIA_DEPOT_PATH", t.TempDir())
+	idt := makeJWT(t, JWTClaims{ExpiresAt: time.Now().Add(time.Hour).Unix()})
+	config := "server=jh.example.com\naccess_token=" + idt + "\nrefresh_token=legacy\nid_token=" + idt + "\n"
+	if err := os.WriteFile(filepath.Join(home, ".juliahub"), []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tok, err := tokenToRefresh("jh.example.com", true)
+	if err != nil || tok.RefreshToken != "legacy" {
+		t.Fatalf("tokenToRefresh = %+v, %v; want the login from ~/.juliahub", tok, err)
+	}
+	if _, err := readServerToken("jh.example.com"); err != nil {
+		t.Errorf("login was not moved to auth.toml: %v", err)
 	}
 }
 
