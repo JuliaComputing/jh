@@ -262,3 +262,34 @@ func TestRefreshRefusesHTTPRedirect(t *testing.T) {
 		t.Errorf("plain-http requests: %q", plain)
 	}
 }
+
+func TestEnsureValidTokenUsesLoginRotatedMeanwhile(t *testing.T) {
+	clearTokenEnv(t)
+	t.Setenv("HOME", t.TempDir())
+	expired := makeJWT(t, JWTClaims{ExpiresAt: time.Now().Add(-time.Hour).Unix()})
+	fresh := makeJWT(t, JWTClaims{ExpiresAt: time.Now().Add(time.Hour).Unix()})
+	// The server refuses the old refresh token, and meanwhile Pkg has saved
+	// the login it got with it.
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := createJuliaAuthFile("jh.example.com", &StoredToken{AccessToken: fresh, IDToken: fresh, RefreshToken: "by-pkg"}); err != nil {
+			t.Error(err)
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+	old := refreshHTTPClient
+	refreshHTTPClient = srv.Client()
+	t.Cleanup(func() { refreshHTTPClient = old })
+	if err := createJuliaAuthFile("jh.example.com", &StoredToken{
+		AccessToken: expired, IDToken: expired, RefreshToken: "old", RefreshURL: srv.URL + "/renew",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeConfigFile("jh.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	tok, err := ensureValidToken()
+	if err != nil || tok.RefreshToken != "by-pkg" {
+		t.Errorf("ensureValidToken = %+v, %v; want Pkg's login", tok, err)
+	}
+}

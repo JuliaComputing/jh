@@ -645,6 +645,18 @@ func validToken(force bool) (*StoredToken, error) {
 	}
 
 	refreshedToken, err := refreshToken(storedToken)
+	if isNoValidToken(err) {
+		// Pkg or another jh may have rotated the shared refresh token first:
+		// use the login it saved.
+		if current, rerr := readStoredToken(); rerr == nil && current.Source == "" &&
+			current.RefreshToken != storedToken.RefreshToken {
+			if exp, _ := isTokenExpired(current.AccessToken, current.ExpiresIn); !exp {
+				return current, nil
+			}
+			storedToken = current
+			refreshedToken, err = refreshToken(current)
+		}
+	}
 	if err != nil {
 		if !expired && !force {
 			return storedToken, nil // still valid for a little while
