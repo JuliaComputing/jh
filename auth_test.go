@@ -165,22 +165,31 @@ func TestReadStoredTokenMigratesLegacyLogin(t *testing.T) {
 	}
 }
 
-func TestReadStoredTokenPrefersExistingAuthFile(t *testing.T) {
-	clearTokenEnv(t)
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("JULIA_DEPOT_PATH", t.TempDir())
-	idt := makeJWT(t, JWTClaims{ExpiresAt: time.Now().Add(time.Hour).Unix()})
-	// Pkg refreshed auth.toml since ~/.juliahub was written: its refresh token wins.
-	if err := createJuliaAuthFile("jh.example.com", &StoredToken{AccessToken: idt, IDToken: idt, RefreshToken: "rotated"}); err != nil {
-		t.Fatal(err)
-	}
-	config := "server=jh.example.com\naccess_token=" + idt + "\nrefresh_token=stale\nid_token=" + idt + "\n"
-	if err := os.WriteFile(filepath.Join(home, ".juliahub"), []byte(config), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if tok, err := readStoredToken(); err != nil || tok.RefreshToken != "rotated" {
-		t.Errorf("readStoredToken = %+v, %v; want the auth.toml login", tok, err)
+func TestReadStoredTokenMigrationKeepsNewerLogin(t *testing.T) {
+	older := makeJWT(t, JWTClaims{ExpiresAt: time.Now().Add(time.Hour).Unix()})
+	newer := makeJWT(t, JWTClaims{ExpiresAt: time.Now().Add(2 * time.Hour).Unix()})
+	for _, tc := range []struct{ name, authTOML, legacy, want string }{
+		{"auth.toml is newer", newer, older, "from-auth.toml"},
+		{"~/.juliahub is newer", older, newer, "from-juliahub"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clearTokenEnv(t)
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("JULIA_DEPOT_PATH", t.TempDir())
+			if err := createJuliaAuthFile("jh.example.com", &StoredToken{AccessToken: tc.authTOML, IDToken: tc.authTOML, RefreshToken: "from-auth.toml"}); err != nil {
+				t.Fatal(err)
+			}
+			config := "server=jh.example.com\naccess_token=" + tc.legacy + "\nrefresh_token=from-juliahub\nid_token=" + tc.legacy + "\n"
+			if err := os.WriteFile(filepath.Join(home, ".juliahub"), []byte(config), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if tok, err := readStoredToken(); err != nil || tok.RefreshToken != tc.want {
+					t.Errorf("readStoredToken = %+v, %v; want the login %s", tok, err, tc.want)
+				}
+			}
+		})
 	}
 }
 

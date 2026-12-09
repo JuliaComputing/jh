@@ -241,21 +241,24 @@ func readLegacyLogin() (*StoredToken, error) {
 }
 
 // migrateLegacyLogin moves a login in ~/.juliahub into the server's auth.toml
-// (unless one already exists, which then wins) and leaves only the server in
-// ~/.juliahub.
+// and leaves only the server in ~/.juliahub. When auth.toml already holds a
+// login, the one whose ID token expires later (the more recent one) is kept.
 func migrateLegacyLogin(legacy *StoredToken) error {
-	path, err := juliaAuthFilePath(legacy.Server)
-	if err != nil {
-		return err
-	}
-	if _, err := os.Stat(path); os.IsNotExist(err) {
+	current, err := readServerToken(legacy.Server)
+	if err != nil || tokenExpiry(legacy) > tokenExpiry(current) {
 		if err := createJuliaAuthFile(legacy.Server, legacy); err != nil {
 			return err
 		}
-	} else if err != nil {
-		return err
 	}
 	return writeConfigFile(legacy.Server)
+}
+
+// tokenExpiry is the exp claim of t's ID token, or 0 if it has none.
+func tokenExpiry(t *StoredToken) int64 {
+	if claims, err := decodeJWT(t.IDToken); err == nil {
+		return claims.ExpiresAt
+	}
+	return 0
 }
 
 // refreshHTTPClient makes token refresh requests.
