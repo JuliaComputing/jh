@@ -143,13 +143,18 @@ func readStoredTokenFile() (*StoredToken, error) {
 		return nil, err
 	}
 	if legacy != nil {
-		if !usesDefaultDepot() {
-			// Moved only into ~/.julia, so a one-off JULIA_DEPOT_PATH (e.g. a
-			// temporary depot) cannot take the login with it.
-			return legacy, nil
+		// Moved only into ~/.julia, so a one-off JULIA_DEPOT_PATH (e.g. a
+		// temporary depot) cannot take the login with it.
+		moved := false
+		if usesDefaultDepot() {
+			if err := migrateLegacyLogin(legacy); err != nil {
+				fmt.Fprintf(os.Stderr, "Warning: could not move the login in %s to Julia's auth.toml: %v\n", getConfigFilePath(), err)
+			} else {
+				moved = true
+			}
 		}
-		if err := migrateLegacyLogin(legacy); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: could not move the login in %s to Julia's auth.toml: %v\n", getConfigFilePath(), err)
+		if !moved {
+			// The depot's login wins if it is newer (Pkg's own, or a copy Pkg refreshed).
 			if current, err := readServerToken(legacy.Server); err == nil && tokenExpiry(current) > tokenExpiry(legacy) {
 				return current, nil
 			}

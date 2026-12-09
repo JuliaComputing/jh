@@ -718,3 +718,22 @@ func TestLegacyLoginOutsideDefaultDepot(t *testing.T) {
 		t.Errorf("Julia's copy after a second refresh: %+v, %v", tok, err)
 	}
 }
+
+func TestLegacyLoginOutsideDefaultDepotKeepsNewerDepotLogin(t *testing.T) {
+	clearTokenEnv(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	older := makeJWT(t, JWTClaims{ExpiresAt: time.Now().Add(time.Hour).Unix()})
+	newer := makeJWT(t, JWTClaims{ExpiresAt: time.Now().Add(2 * time.Hour).Unix()})
+	config := "server=jh.example.com\naccess_token=" + older + "\nrefresh_token=legacy\nid_token=" + older + "\n"
+	if err := os.WriteFile(filepath.Join(home, ".juliahub"), []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := createJuliaAuthFile("jh.example.com", &StoredToken{AccessToken: newer, IDToken: newer, RefreshToken: "pkg"}); err != nil {
+		t.Fatal(err)
+	}
+	tok, err := readStoredTokenFile()
+	if err != nil || tok.RefreshToken != "pkg" || tok.legacy {
+		t.Errorf("readStoredTokenFile = %+v, %v; want the depot's newer login", tok, err)
+	}
+}
