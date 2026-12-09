@@ -212,3 +212,23 @@ func TestEnsureValidTokenRefreshesAuthFile(t *testing.T) {
 		t.Errorf("auth.toml after refresh (%v):\n%s", err, data)
 	}
 }
+
+func TestRenewTokenRefusesHTTPRedirect(t *testing.T) {
+	var plain []string
+	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		plain = append(plain, r.Header.Get("Authorization"))
+	}))
+	defer httpSrv.Close()
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, httpSrv.URL+"/renew", http.StatusFound)
+	}))
+	defer srv.Close()
+	old := refreshHTTPClient
+	refreshHTTPClient = srv.Client()
+	t.Cleanup(func() { refreshHTTPClient = old })
+
+	_, err := renewToken(&StoredToken{Server: "jh.example.com", RefreshToken: "secret", RefreshURL: srv.URL + "/renew"})
+	if err == nil || !strings.Contains(err.Error(), "not https") || len(plain) != 0 {
+		t.Errorf("err = %v, plain-http requests = %q", err, plain)
+	}
+}

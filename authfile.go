@@ -278,7 +278,18 @@ func renewToken(stored *StoredToken) (*StoredToken, error) {
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+stored.RefreshToken)
-	resp, err := refreshHTTPClient.Do(req)
+	client := *refreshHTTPClient
+	client.CheckRedirect = func(r *http.Request, via []*http.Request) error {
+		// Go keeps the Authorization header on a redirect to the same host.
+		if r.URL.Scheme != "https" {
+			return fmt.Errorf("refusing to follow a redirect to %s: not https", r.URL.Redacted())
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errTokenEndpointUnavailable, err)
 	}
