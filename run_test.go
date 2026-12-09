@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestGetJuliaDepotPath(t *testing.T) {
@@ -101,4 +102,30 @@ func TestCreateJuliaAuthFile(t *testing.T) {
 			t.Error("expected error for invalid id token")
 		}
 	})
+}
+
+func TestSetupJuliaCredentialsKeepsStoredLogin(t *testing.T) {
+	clearTokenEnv(t)
+	t.Setenv("HOME", t.TempDir())
+	depot := t.TempDir()
+	t.Setenv("JULIA_DEPOT_PATH", depot)
+	idt := makeJWT(t, JWTClaims{ExpiresAt: time.Now().Add(time.Hour).Unix()})
+	path := filepath.Join(depot, "servers", "jh.example.com", "auth.toml")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// As Pkg might have written it.
+	content := "# written by Pkg\nid_token = \"" + idt + "\"\naccess_token = \"" + idt + "\"\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeConfigFile("jh.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if err := setupJuliaCredentials(); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(path); string(data) != content {
+		t.Errorf("auth.toml was rewritten:\n%s", data)
+	}
 }

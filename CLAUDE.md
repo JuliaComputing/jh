@@ -649,7 +649,7 @@ The Julia credentials system consists of three main functions:
      - `jh run setup` command
      - `jh auth login` command (after successful login)
    - Ensures valid token via `ensureValidToken()`
-   - Creates/updates Julia auth file
+   - Writes the Julia auth file only for a token from the environment; a stored login is already there (rewriting it could undo a concurrent Pkg refresh)
    - Returns error if authentication fails
 
 3. **`runJulia(args)`**:

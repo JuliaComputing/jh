@@ -113,8 +113,9 @@ name = %s
 	return nil
 }
 
-// setupJuliaCredentials ensures Julia authentication files are created
-// This should be called after successful authentication or token refresh
+// setupJuliaCredentials makes sure Julia has a valid login in the configured
+// server's auth.toml. A stored login already lives there (and is refreshed in
+// place), so only a token from the environment is written.
 func setupJuliaCredentials() error {
 	// Read server configuration
 	server, err := readConfigFile()
@@ -128,7 +129,10 @@ func setupJuliaCredentials() error {
 		return fmt.Errorf("authentication required: %w", err)
 	}
 
-	// Create Julia auth file
+	if token.Source == "" {
+		// Rewriting the stored login could undo a refresh Pkg made meanwhile.
+		return nil
+	}
 	if err := createJuliaAuthFile(server, token); err != nil {
 		return fmt.Errorf("failed to create Julia auth file: %w", err)
 	}
