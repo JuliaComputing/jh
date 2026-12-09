@@ -115,7 +115,8 @@ name = %s
 
 // setupJuliaCredentials makes sure Julia has a valid login in the configured
 // server's auth.toml. A stored login already lives there (and is refreshed in
-// place), so only a token from the environment is written.
+// place), so only a token from the environment is written, and only where it
+// does not replace a stored login.
 func setupJuliaCredentials() error {
 	// Read server configuration
 	server, err := readConfigFile()
@@ -131,6 +132,14 @@ func setupJuliaCredentials() error {
 
 	if token.Source == "" {
 		// Rewriting the stored login could undo a refresh Pkg made meanwhile.
+		return nil
+	}
+	path, err := juliaAuthFilePath(server)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(path); err == nil {
+		fmt.Fprintf(os.Stderr, "Note: Julia uses the stored login in %s, not the token from %s.\n", path, token.Source)
 		return nil
 	}
 	if err := createJuliaAuthFile(server, token); err != nil {

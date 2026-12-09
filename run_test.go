@@ -129,3 +129,20 @@ func TestSetupJuliaCredentialsKeepsStoredLogin(t *testing.T) {
 		t.Errorf("auth.toml was rewritten:\n%s", data)
 	}
 }
+
+func TestSetupJuliaCredentialsEnvTokenKeepsStoredLogin(t *testing.T) {
+	clearTokenEnv(t)
+	t.Setenv("HOME", t.TempDir())
+	idt := makeJWT(t, JWTClaims{ExpiresAt: time.Now().Add(time.Hour).Unix()})
+	if err := writeTokenToConfig("jh.example.com", TokenResponse{AccessToken: idt, IDToken: idt, RefreshToken: "keep"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envToken, longTermJWT(t, "https://jh.example.com/dex", time.Now().Add(time.Hour)))
+	if err := setupJuliaCredentials(); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envToken, "")
+	if tok, err := readStoredToken(); err != nil || tok.RefreshToken != "keep" {
+		t.Errorf("stored login after jh run with an env token: %+v, %v", tok, err)
+	}
+}

@@ -173,7 +173,8 @@ JULIA_PKG_SERVER):
   JULIAHUB_SERVER       e.g. juliahub.example.com (JULIAHUB_HOST also works)
 
 A token in the environment takes precedence over the stored login, which is
-then neither read nor written. Alternatively, store a long-term token as the
+then not read and never replaced ('jh run' writes the token to Julia's
+auth.toml only for a server without a stored login). Alternatively, store a long-term token as the
 login with 'jh auth login --with-token'. Long-term tokens are not
 refreshed: when one expires, jh reports it and a new one is needed.`,
 }
@@ -232,11 +233,6 @@ This command will:
 		}
 
 		fmt.Println("Successfully authenticated!")
-
-		// Setup Julia credentials after successful authentication
-		if err := setupJuliaCredentials(); err != nil {
-			fmt.Printf("Warning: Failed to setup Julia credentials: %v\n", err)
-		}
 	},
 }
 

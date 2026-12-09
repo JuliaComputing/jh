@@ -19,7 +19,8 @@ import (
 // cannot be refreshed: jh uses it as is and fails once it has expired.
 //
 // When a token is set in the environment it takes precedence over the stored
-// login, which is then neither read nor written.
+// login, which is then not read and never replaced: 'jh run' hands the token
+// to Julia only for a server without a stored login.
 const (
 	// envToken holds the token itself: the JWT, or the whole token.toml.
 	envToken = "JULIAHUB_TOKEN"
@@ -251,10 +252,6 @@ func loginWithToken(r io.Reader, server string) error {
 
 	if _, source, _ := tokenFromEnv(); source != "" {
 		fmt.Fprintf(os.Stderr, "Note: a token is set in %s; it takes precedence over the stored one until it is unset.\n", source)
-		return nil
-	}
-	if err := setupJuliaCredentials(); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: Failed to setup Julia credentials: %v\n", err)
 	}
 	return nil
 }
