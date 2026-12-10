@@ -904,6 +904,7 @@ type JobSubmission struct {
 	NodeCount    int // 0: server default (1)
 	ProcsPerNode int // 0: server default (1)
 	Elastic      bool
+	MPI          bool   // worker_pool_type=mpi: a multi-node MPI job
 	MinWorkers   *int   // nil: wait for every worker
 	Image        string // image_name; empty: the node's base image
 	ImageTag     string // image_tag; empty: the image's default
@@ -946,7 +947,10 @@ func buildSubmitForm(sub JobSubmission) (*bytes.Buffer, string, error) {
 	if sub.ProcsPerNode > 0 {
 		field("node_process_per", strconv.Itoa(sub.ProcsPerNode))
 	}
-	if sub.Elastic {
+	switch {
+	case sub.MPI:
+		field("worker_pool_type", "mpi")
+	case sub.Elastic:
 		field("worker_pool_type", "elastic")
 	}
 	if sub.MinWorkers != nil {
@@ -1040,6 +1044,7 @@ type jobSubmitOptions struct {
 	NodeCount     int
 	ProcsPerNode  int
 	Elastic       bool
+	MPI           bool
 	MinWorkers    int
 	MinWorkersSet bool
 	Image         string
@@ -1130,6 +1135,12 @@ func prepareJobSubmission(opts jobSubmitOptions, stdin io.Reader, lookupEnv func
 		return JobSubmission{}, errors.New("--node and --cpu/--memory are mutually exclusive")
 	case opts.NodeCount < 0 || opts.ProcsPerNode < 0 || opts.CPU < 0 || opts.Memory < 0 || (opts.MinWorkersSet && opts.MinWorkers < 0):
 		return JobSubmission{}, errors.New("--nodes, --procs-per-node, --min-workers, --cpu and --memory must not be negative")
+	case opts.MPI && opts.Elastic:
+		return JobSubmission{}, errors.New("--mpi and --elastic are mutually exclusive: an MPI job starts once every worker is up")
+	case opts.MPI && opts.MinWorkersSet:
+		return JobSubmission{}, errors.New("--mpi and --min-workers are mutually exclusive: an MPI job waits for every worker")
+	case opts.MPI && opts.NodeCount < 2:
+		return JobSubmission{}, errors.New("--mpi needs --nodes of at least 2: the main node and one or more worker nodes")
 	case opts.Results != "" && strings.TrimSpace(opts.Results) == "":
 		return JobSubmission{}, errors.New("--results must not be blank")
 	}
@@ -1160,6 +1171,7 @@ func prepareJobSubmission(opts jobSubmitOptions, stdin io.Reader, lookupEnv func
 		NodeCount:    opts.NodeCount,
 		ProcsPerNode: opts.ProcsPerNode,
 		Elastic:      opts.Elastic,
+		MPI:          opts.MPI,
 		Image:        opts.Image,
 		Alias:        opts.Alias,
 		Env:          env,
