@@ -715,30 +715,7 @@ func TestLegacyLoginOutsideDefaultDepot(t *testing.T) {
 	}
 
 	// From then on jh uses that copy too.
-	tok, err = readStoredTokenFile()
-	if err != nil || tok.legacy || !tok.shadowsLegacy || tok.RefreshToken != "rotated" {
-		t.Fatalf("readStoredTokenFile = %+v, %v; want Julia's copy", tok, err)
-	}
-
-	// Refreshing that copy leaves ~/.juliahub alone and warns about it.
-	before, _ := os.ReadFile(filepath.Join(home, ".juliahub"))
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	stderr := os.Stderr
-	os.Stderr = w
-	err = saveLogin(tok)
-	os.Stderr = stderr
-	w.Close()
-	warning, _ := io.ReadAll(r)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(warning), "was not updated") {
-		t.Errorf("stderr = %q; want a warning that ~/.juliahub was not updated", warning)
-	}
-	if after, _ := os.ReadFile(filepath.Join(home, ".juliahub")); string(after) != string(before) {
-		t.Errorf("~/.juliahub changed:\n%s", after)
+	if tok, err := readStoredTokenFile(); err != nil || tok.legacy || tok.RefreshToken != "rotated" {
+		t.Errorf("readStoredTokenFile = %+v, %v; want Julia's copy", tok, err)
 	}
 }

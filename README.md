@@ -351,7 +351,7 @@ Search the Julia packages indexed on JuliaHub. Every subcommand takes `--json`, 
 
 ## Configuration
 
-`~/.juliahub` (0600) records the active server. The login for each server is stored where Julia's Pkg keeps it, `<depot>/servers/<server>/auth.toml` (the depot is the first entry of `JULIA_DEPOT_PATH`, else `~/.julia`), so `jh` and Julia share one set of tokens and either can refresh them. The login therefore follows `JULIA_DEPOT_PATH`, as Pkg's does. A login stored in `~/.juliahub` by an older `jh` is moved into `~/.julia` the first time it is read (an existing `auth.toml` is kept instead); while `JULIA_DEPOT_PATH` points elsewhere it stays in `~/.juliahub` (and `jh run` gives Julia a copy, as before). Once that copy exists, `jh` uses it in that depot and leaves `~/.juliahub` alone, so a refresh there warns that the login in `~/.juliahub` was not updated.
+`~/.juliahub` (0600) records the active server. The login for each server is stored where Julia's Pkg keeps it, `<depot>/servers/<server>/auth.toml` (the depot is the first entry of `JULIA_DEPOT_PATH`, else `~/.julia`), so `jh` and Julia share one set of tokens and either can refresh them. The login therefore follows `JULIA_DEPOT_PATH`, as Pkg's does. A login stored in `~/.juliahub` by an older `jh` is moved into `~/.julia` the first time it is read (an existing `auth.toml` is kept instead); while `JULIA_DEPOT_PATH` points elsewhere it stays in `~/.juliahub` (and `jh run` gives Julia a copy, as before).
 
 Default server: `juliahub.com`
 

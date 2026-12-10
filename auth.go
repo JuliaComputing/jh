@@ -60,9 +60,6 @@ type StoredToken struct {
 	// legacy marks a login still kept in ~/.juliahub as older jh versions
 	// did (not moved to auth.toml); saveLogin writes it back there.
 	legacy bool
-	// shadowsLegacy marks a login read from a depot other than ~/.julia while
-	// ~/.juliahub still holds an older login that refreshes do not update.
-	shadowsLegacy bool
 }
 
 func decodeJWT(tokenString string) (*JWTClaims, error) {
@@ -159,11 +156,7 @@ func readStoredTokenFile() (*StoredToken, error) {
 		if !moved {
 			if path, err := juliaAuthFilePath(legacy.Server); err == nil {
 				if _, err := os.Stat(path); err == nil {
-					token, err := readServerToken(legacy.Server)
-					if token != nil {
-						token.shadowsLegacy = true
-					}
-					return token, err
+					return readServerToken(legacy.Server)
 				}
 			}
 			return legacy, nil
@@ -676,7 +669,7 @@ func validToken(force bool) (*StoredToken, error) {
 		}
 		return nil, fmt.Errorf("failed to refresh token: %w", err)
 	}
-	refreshedToken.legacy, refreshedToken.shadowsLegacy = storedToken.legacy, storedToken.shadowsLegacy
+	refreshedToken.legacy = storedToken.legacy
 	if err := saveLogin(refreshedToken); err != nil {
 		return nil, fmt.Errorf("failed to save refreshed token: %w", err)
 	}
