@@ -368,7 +368,7 @@ The application uses OAuth2 device flow:
 1. Request device code from `/dex/device/code` (`requestDeviceCodeWithRetry`: no answer, or a 5xx without an OAuth error body, wraps `errDeviceCodeUnavailable` and is retried after `deviceCodeRetryDelays` (2/4/8/16 s, ~30 s total, enough for a single-replica dex pod to be rescheduled), each retry noted on stderr; OAuth errors and other 4xx fail at once)
 2. Present verification URL to user
 3. Poll `/dex/token` endpoint until authorization complete (`pollDeviceToken`, RFC 8628 §3.5: the server's `interval` (default 5 s) between polls, +5 s on `slow_down`, stop on `access_denied` / `expired_token` / after `expires_in` (15 min when the server sends none); a poll with no answer or a 5xx without a JSON body doubles the interval, capped at 1 min, and is retried). `requestDeviceCode` checks the device-code answer; the approval prompt goes to stderr because `jh git-credential get` can run the flow and git reads its stdout
-4. Store the login in `<depot>/servers/<server>/auth.toml` and the server in `~/.juliahub` (`writeTokenToConfig`)
+4. Store the login in `<depot>/servers/<server>/auth.toml` and the server in `~/.juliahub` (`writeTokenToConfig`); warns on stderr when the depot is not `~/.julia` (`usesDefaultDepot`)
 5. Refresh (`refreshToken`): at the login's `refresh_url` (`renewToken`), or, with none or a dex `refresh_url` from older jh versions, a `refresh_token` POST to `/dex/token`; the result is written back to `auth.toml`. `jh auth refresh -s X` refreshes X's login without changing the active server
 
 ## API Patterns

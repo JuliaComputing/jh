@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -96,6 +97,41 @@ func TestTokenToRefreshMigratesLegacyLogin(t *testing.T) {
 	}
 	if _, err := readServerToken("jh.example.com"); err != nil {
 		t.Errorf("login was not moved to auth.toml: %v", err)
+	}
+}
+
+func TestLoginWarnsAboutOtherDepot(t *testing.T) {
+	clearTokenEnv(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	idt := makeJWT(t, JWTClaims{ExpiresAt: time.Now().Add(time.Hour).Unix()})
+	login := func() string {
+		t.Helper()
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		stderr := os.Stderr
+		os.Stderr = w
+		err = writeTokenToConfig("jh.example.com", TokenResponse{AccessToken: idt, IDToken: idt})
+		os.Stderr = stderr
+		w.Close()
+		out, _ := io.ReadAll(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+
+	depot := t.TempDir() // clearTokenEnv's JULIA_DEPOT_PATH is not ~/.julia
+	t.Setenv("JULIA_DEPOT_PATH", depot)
+	if out := login(); !strings.Contains(out, "JULIA_DEPOT_PATH") || !strings.Contains(out, filepath.Join(depot, "servers", "jh.example.com", "auth.toml")) {
+		t.Errorf("login into %s: stderr = %q; want a warning naming the auth.toml", depot, out)
+	}
+
+	t.Setenv("JULIA_DEPOT_PATH", "")
+	if out := login(); out != "" {
+		t.Errorf("login into ~/.julia: stderr = %q; want no warning", out)
 	}
 }
 

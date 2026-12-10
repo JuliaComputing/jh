@@ -83,6 +83,11 @@ func writeTokenToConfig(server string, token TokenResponse) error {
 	if err := createJuliaAuthFile(server, storedFromTokenResponse(server, token)); err != nil {
 		return err
 	}
+	if !usesDefaultDepot() {
+		if path, err := juliaAuthFilePath(server); err == nil {
+			fmt.Fprintf(os.Stderr, "Warning: JULIA_DEPOT_PATH is set, so the login is stored in %s, not ~/.julia; jh and Julia only find it while JULIA_DEPOT_PATH starts with that depot.\n", path)
+		}
+	}
 	return writeConfigFile(server)
 }
 
