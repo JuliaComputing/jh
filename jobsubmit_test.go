@@ -284,6 +284,11 @@ func TestPrepareJobSubmission(t *testing.T) {
 		t.Errorf("--no-project --min-workers=0: %+v", sub)
 	}
 
+	sub, err = prepareJobSubmission(jobSubmitOptions{Script: script, NoProject: true, MPI: true, NodeCount: 3}, nil, noEnv)
+	if err != nil || !sub.MPI || sub.Elastic || sub.NodeCount != 3 || sub.MinWorkers != nil {
+		t.Errorf("--mpi --nodes=3: sub=%+v err=%v", sub, err)
+	}
+
 	sub, err = prepareJobSubmission(jobSubmitOptions{Script: "-"}, strings.NewReader("1 + 1"), noEnv)
 	if err != nil || string(sub.Code) != "1 + 1" || sub.Alias != "" {
 		t.Errorf("stdin: sub=%+v err=%v", sub, err)
@@ -304,6 +309,10 @@ func TestPrepareJobSubmission(t *testing.T) {
 		"bundle not a dir":    {Command: "ls", Bundle: script},
 		"node and cpu":        {Expr: "1", Node: "m6", CPU: 2},
 		"reserved env":        {Expr: "1", Env: []string{"JH_JOB_COMMAND=x"}},
+		"mpi and elastic":     {Expr: "1", MPI: true, NodeCount: 3, Elastic: true},
+		"mpi and min-workers": {Expr: "1", MPI: true, NodeCount: 3, MinWorkers: 1, MinWorkersSet: true},
+		"mpi on one node":     {Expr: "1", MPI: true, NodeCount: 1},
+		"mpi without nodes":   {Expr: "1", MPI: true},
 	} {
 		if _, err := prepareJobSubmission(opts, strings.NewReader("  \n"), noEnv); err == nil {
 			t.Errorf("%s: want an error", desc)
@@ -376,6 +385,22 @@ func TestSubmitJob(t *testing.T) {
 	wantFiles := map[string]string{"file_code_jl": "println(1)", "file_project_toml": "[deps]", "file_manifest_toml": "# m"}
 	if !reflect.DeepEqual(files, wantFiles) {
 		t.Errorf("files = %v, want %v", files, wantFiles)
+	}
+}
+
+func TestBuildSubmitFormMPI(t *testing.T) {
+	body, contentType, err := buildSubmitForm(JobSubmission{Product: "standard-batch", Node: "m6", NodeCount: 3, MPI: true, Code: []byte("1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/", body)
+	req.Header.Set("Content-Type", contentType)
+	if err := req.ParseMultipartForm(1 << 20); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]string{"product_name": {"standard-batch"}, "node": {"m6"}, "node_count": {"3"}, "worker_pool_type": {"mpi"}}
+	if !reflect.DeepEqual(req.MultipartForm.Value, want) {
+		t.Errorf("form = %v, want %v", req.MultipartForm.Value, want)
 	}
 }
 
