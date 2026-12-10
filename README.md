@@ -160,7 +160,7 @@ go build -o jh .
 
 ### Jobs (`jh job`)
 
-- `jh job submit [script.jl | -]` - Run a script, `-e` code or a `--command` shell command as a batch job; `--bundle DIR` uploads a directory to run in, `--results PATH` uploads a file or directory as the result, `--node` or `--cpu`/`--memory` pick the machine, `--image` the Julia version, `--wait`/`--follow` wait for it (`--json` for scripts); `--port N` serves the job's web app or API at its own https:// address (`--access me|users|password|public`, `--dns-prefix`)
+- `jh job submit [script.jl | -]` - Run a script, `-e` code or a `--command` shell command as a batch job; `--bundle DIR` uploads a directory to run in, `--results PATH` uploads a file or directory as the result, `--node` or `--cpu`/`--memory` pick the machine, `--image` the Julia version, `--nodes` with `--mpi` a multi-node MPI job, `--wait`/`--follow` wait for it (`--json` for scripts); `--port N` serves the job's web app or API at its own https:// address (`--access me|users|password|public`, `--dns-prefix`)
 - `jh job list` - List your recent jobs (`--limit`, `--json`)
 - `jh job status <job-name>` - Show a job's status, resources, timing and events (`--json` prints the server's document)
 - `jh job wait <job-name>` - Wait for a job to finish; exits 1 unless it completed
@@ -419,6 +419,10 @@ jh job result download <job-name> output.tar.gz
 # for --access password is read from $JULIAHUB_JOB_PASSWORD). It runs until stopped.
 jh job submit --bundle ./app --port 8000 --time-limit unlimited app.jl
 jh job kill <job-name>
+
+# A multi-node MPI job: run.jl starts on the main node once the 3 worker nodes are up and
+# launches the ranks itself, e.g. run(`$(MPI.mpiexec()) -n 4 $(Base.julia_cmd()) --project ranks.jl`)
+jh job submit --nodes 4 --mpi --bundle ./mpi-run run.jl --follow
 
 # Scripted use
 job=$(jh job submit --json script.jl | jq -r .job_name)

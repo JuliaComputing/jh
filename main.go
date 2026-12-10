@@ -459,6 +459,13 @@ JuliaHub), password (anyone with the password in $JULIAHUB_JOB_PASSWORD,
 8 to 32 characters) or public (anyone). --dns-prefix NAME serves it at a
 fixed NAME.<apps domain> instead of a random one.
 
+--mpi with --nodes=N runs a multi-node MPI job instead: the code runs on the
+main node once all N-1 worker nodes are up, and launches the ranks itself,
+e.g. with MPI.jl's mpiexec. The job's environment already holds the hostfile
+and launcher settings, so mpiexec -n N spans the nodes with no extra flags,
+for MPICH (MPI.jl's default), Intel MPI and Open MPI alike. Needs a JuliaHub
+version with MPI support.
+
 The job name (e.g. jr-abc123xyz) is printed when the job is accepted. --wait
 waits for the job to finish and prints its status; --follow prints its log
 until it finishes. Either way the command exits 1 if the job does not
@@ -473,6 +480,7 @@ job's document (as "jh job status --json").`,
   cat script.jl | jh job submit - --env N=100 --wait
   jh job submit --nodes=4 --procs-per-node=8 distributed.jl
   jh job submit --bundle=app --port=8000 --time-limit=unlimited app.jl
+  jh job submit --nodes=4 --mpi --bundle=. mpi_main.jl
   JULIAHUB_JOB_PASSWORD=... jh job submit --port=8000 --access=password --dns-prefix=mydemo app.jl`,
 	Args: cobra.MaximumNArgs(1),
 	Run: func(cmd *cobra.Command, args []string) {
@@ -506,6 +514,7 @@ func jobSubmitOptionsFromFlags(f *pflag.FlagSet, args []string) jobSubmitOptions
 	opts.NodeCount, _ = f.GetInt("nodes")
 	opts.ProcsPerNode, _ = f.GetInt("procs-per-node")
 	opts.Elastic, _ = f.GetBool("elastic")
+	opts.MPI, _ = f.GetBool("mpi")
 	opts.MinWorkers, _ = f.GetInt("min-workers")
 	opts.MinWorkersSet = f.Changed("min-workers")
 	opts.Image, _ = f.GetString("image")
@@ -3143,6 +3152,7 @@ func init() {
 	jobSubmitCmd.Flags().Int("nodes", 0, "Number of nodes for a distributed job (default 1)")
 	jobSubmitCmd.Flags().Int("procs-per-node", 0, "Julia processes per node for a distributed job (default 1)")
 	jobSubmitCmd.Flags().Bool("elastic", false, "Let workers join a distributed job as they become available")
+	jobSubmitCmd.Flags().Bool("mpi", false, "Run a multi-node MPI job across --nodes (the code launches the ranks with mpiexec)")
 	jobSubmitCmd.Flags().Int("min-workers", 0, "Workers a distributed job waits for before starting (default: all of them)")
 	jobSubmitCmd.Flags().Int("port", 0, "Expose the HTTP server the job runs on this port at an https:// address")
 	jobSubmitCmd.Flags().String("access", "", "Who can reach the --port: me (default), users, password ($JULIAHUB_JOB_PASSWORD) or public")
