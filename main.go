@@ -264,7 +264,7 @@ configured server.`,
 			fmt.Printf("Failed to refresh token: %v\n", err)
 			os.Exit(1)
 		}
-		refreshedToken.legacy = storedToken.legacy
+		refreshedToken.legacy, refreshedToken.shadowsLegacy = storedToken.legacy, storedToken.shadowsLegacy
 		if err := saveLogin(refreshedToken); err != nil {
 			fmt.Printf("Failed to save refreshed token: %v\n", err)
 			os.Exit(1)

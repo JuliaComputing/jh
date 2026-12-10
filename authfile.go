@@ -263,7 +263,14 @@ func usesDefaultDepot() bool {
 // auth.toml, or ~/.juliahub for a login not moved from there.
 func saveLogin(t *StoredToken) error {
 	if !t.legacy {
-		return createJuliaAuthFile(t.Server, t)
+		if err := createJuliaAuthFile(t.Server, t); err != nil {
+			return err
+		}
+		if t.shadowsLegacy {
+			path, _ := juliaAuthFilePath(t.Server)
+			fmt.Fprintf(os.Stderr, "Warning: the refreshed login was saved only to %s. The older login in %s was not updated; once its token expires, outside this JULIA_DEPOT_PATH, run 'jh auth login'.\n", path, getConfigFilePath())
+		}
+		return nil
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "server=%s\n", t.Server)
