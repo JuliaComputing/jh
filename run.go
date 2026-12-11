@@ -150,11 +150,15 @@ name = %s
 		if err != nil {
 			return fmt.Errorf("failed to create auth.toml file: %w", err)
 		}
-		if _, err := f.WriteString(content); err != nil {
-			f.Close()
-			return fmt.Errorf("failed to write auth.toml content: %w", err)
+		_, err = f.WriteString(content)
+		if cerr := f.Close(); err == nil {
+			err = cerr
 		}
-		return f.Close()
+		if err != nil {
+			os.Remove(authFilePath) // never leave a partial login behind
+			return fmt.Errorf("failed to write auth.toml file: %w", err)
+		}
+		return nil
 	}
 
 	// Atomically rename temp file to final location
