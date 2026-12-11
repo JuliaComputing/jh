@@ -529,13 +529,15 @@ func postTokenForm(client *http.Client, tokenURL string, form url.Values) (*Toke
 
 // refreshToken exchanges stored's refresh token for a new login: at its
 // refresh_url as Pkg does, or, for a login without one, with a dex
-// refresh_url (older jh versions) or on a server without that endpoint, at
+// refresh_url (older jh versions) or when that endpoint is missing or fails, at
 // the dex host named by its access token's issuer (falling back to
 // discovery).
 func refreshToken(stored *StoredToken) (*StoredToken, error) {
 	if stored.RefreshURL != "" && !isDexTokenURL(stored.RefreshURL) {
+		// JuliaHub's renew endpoint answers a refused token with a 500 too:
+		// dex then says whether the token was refused.
 		t, err := renewToken(stored)
-		if !errors.Is(err, errRenewUnsupported) {
+		if !errors.Is(err, errRenewUnsupported) && !errors.Is(err, errTokenEndpointUnavailable) {
 			return t, err
 		}
 		t, err = refreshAtDex(stored)
@@ -651,7 +653,7 @@ func validToken(force bool) (*StoredToken, error) {
 	}
 
 	refreshedToken, err := refreshToken(storedToken)
-	if isNoValidToken(err) {
+	if err != nil {
 		// Pkg or another jh may have rotated the shared refresh token first:
 		// use the login it saved.
 		if current, rerr := readStoredToken(); rerr == nil && current.Source == "" &&

@@ -29,7 +29,11 @@ func juliaAuthFilePath(server string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(depot, "servers", serverDirUnsafe.ReplaceAllString(server, "_"), "auth.toml"), nil
+	return authFilePathIn(depot, server), nil
+}
+
+func authFilePathIn(depot, server string) string {
+	return filepath.Join(depot, "servers", serverDirUnsafe.ReplaceAllString(server, "_"), "auth.toml")
 }
 
 // deviceRenewURL is the JuliaHub endpoint that renews a device-flow login, in
@@ -251,6 +255,24 @@ func migrateLegacyLogin(legacy *StoredToken) error {
 	return writeConfigFile(legacy.Server)
 }
 
+// keepLegacyLogin moves a login an older jh stored in ~/.juliahub for a server
+// other than server into ~/.julia (unless it has an auth.toml there), before
+// ~/.juliahub is rewritten for server.
+func keepLegacyLogin(server string) error {
+	legacy, err := readLegacyLogin()
+	if err != nil || legacy == nil || strings.EqualFold(legacy.Server, server) {
+		return err
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	if err := writeAuthFileAt(authFilePathIn(filepath.Join(home, ".julia"), legacy.Server), legacy.Server, legacy, false); err != nil {
+		return fmt.Errorf("failed to keep the login for %s from %s: %w", legacy.Server, getConfigFilePath(), err)
+	}
+	return nil
+}
+
 // usesDefaultDepot reports that logins go to ~/.julia: JULIA_DEPOT_PATH is
 // unset or starts there.
 func usesDefaultDepot() bool {
@@ -278,20 +300,7 @@ func saveLogin(t *StoredToken) error {
 	if t.ExpiresIn != 0 {
 		fmt.Fprintf(&b, "expires_in=%d\n", t.ExpiresIn)
 	}
-	path := getConfigFilePath()
-	f, err := os.CreateTemp(filepath.Dir(path), ".juliahub.tmp.*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	if _, err := f.WriteString(b.String()); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), path)
+	return writeFileAtomic(getConfigFilePath(), b.String())
 }
 
 // refreshHTTPClient makes token refresh requests.

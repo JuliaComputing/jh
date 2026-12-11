@@ -329,3 +329,74 @@ func TestEnsureValidTokenUsesLoginRotatedMeanwhile(t *testing.T) {
 		t.Errorf("ensureValidToken = %+v, %v; want Pkg's login", tok, err)
 	}
 }
+
+// JuliaHub's renew endpoint answers a refused refresh token with a 500; dex
+// then says it was refused, and the login Pkg rotated meanwhile is used.
+func TestEnsureValidTokenRenewServerError(t *testing.T) {
+	clearTokenEnv(t)
+	t.Setenv("HOME", t.TempDir())
+	expired := makeJWT(t, JWTClaims{ExpiresAt: time.Now().Add(-time.Hour).Unix()})
+	fresh := makeJWT(t, JWTClaims{ExpiresAt: time.Now().Add(time.Hour).Unix()})
+	pkgRotates := true
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/renew":
+			if pkgRotates {
+				if err := createJuliaAuthFile("jh.example.com", &StoredToken{AccessToken: fresh, IDToken: fresh, RefreshToken: "by-pkg"}); err != nil {
+					t.Error(err)
+				}
+			}
+			w.WriteHeader(http.StatusInternalServerError)
+		case "/dex/token":
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"error":"invalid_grant"}`)
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+	old := refreshHTTPClient
+	refreshHTTPClient = srv.Client()
+	t.Cleanup(func() { refreshHTTPClient = old })
+	host := strings.TrimPrefix(srv.URL, "https://")
+	stubAuthDiscovery(t, func(string) string { return host })
+	stale := &StoredToken{Server: "jh.example.com", AccessToken: expired, IDToken: expired, RefreshToken: "old", RefreshURL: srv.URL + "/renew"}
+	if err := createJuliaAuthFile("jh.example.com", stale); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeConfigFile("jh.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	tok, err := ensureValidToken()
+	if err != nil || tok.RefreshToken != "by-pkg" {
+		t.Errorf("ensureValidToken = %+v, %v; want Pkg's login", tok, err)
+	}
+
+	pkgRotates = false
+	if _, err := refreshToken(stale); !isNoValidToken(err) || !strings.Contains(err.Error(), "invalid_grant") {
+		t.Errorf("refreshToken after a renew 500 = %v; want dex's refusal", err)
+	}
+}
+
+// Logging in to another server first moves an older jh's login for the
+// configured server into ~/.julia instead of dropping it.
+func TestLoginKeepsLegacyLoginOfOtherServer(t *testing.T) {
+	clearTokenEnv(t) // JULIA_DEPOT_PATH is a temp depot, not ~/.julia
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	idt := makeJWT(t, JWTClaims{ExpiresAt: time.Now().Add(time.Hour).Unix()})
+	legacy := "server=a.example.com\naccess_token=" + idt + "\nrefresh_token=ref-a\nid_token=" + idt + "\n"
+	if err := os.WriteFile(filepath.Join(home, ".juliahub"), []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeTokenToConfig("b.example.com", TokenResponse{AccessToken: idt, IDToken: idt, RefreshToken: "ref-b"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("JULIA_DEPOT_PATH", "")
+	if tok, err := readServerToken("a.example.com"); err != nil || tok.RefreshToken != "ref-a" {
+		t.Errorf("a.example.com in ~/.julia = %+v, %v; want the legacy login", tok, err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(home, ".juliahub")); string(data) != "server=b.example.com\n" {
+		t.Errorf("~/.juliahub = %q", data)
+	}
+}

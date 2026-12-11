@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 )
 
 func getJuliaDepotPath() (string, error) {
@@ -14,6 +15,14 @@ func getJuliaDepotPath() (string, error) {
 		depotPaths := filepath.SplitList(juliaDepot)
 		if len(depotPaths) > 0 {
 			depotPath = depotPaths[0]
+		}
+		// Julia expands a leading ~ in each entry (expanduser).
+		if depotPath == "~" || strings.HasPrefix(depotPath, "~"+string(filepath.Separator)) {
+			homeDir, err := os.UserHomeDir()
+			if err != nil {
+				return "", fmt.Errorf("failed to get user home directory: %w", err)
+			}
+			depotPath = filepath.Join(homeDir, depotPath[1:])
 		}
 	}
 
@@ -44,9 +53,21 @@ func writeJuliaAuthFile(server string, token *StoredToken, replace bool) error {
 	if err != nil {
 		return err
 	}
+	return writeAuthFileAt(authFilePath, server, token, replace)
+}
+
+// linkFile is os.Link, replaceable in tests.
+var linkFile = os.Link
+
+func writeAuthFileAt(authFilePath, server string, token *StoredToken, replace bool) error {
+	// 0700: Pkg rewrites auth.toml with default-umask permissions when it
+	// refreshes, so the directory keeps the refresh token private.
 	serverDir := filepath.Dir(authFilePath)
-	if err := os.MkdirAll(serverDir, 0755); err != nil {
+	if err := os.MkdirAll(serverDir, 0700); err != nil {
 		return fmt.Errorf("failed to create server directory: %w", err)
+	}
+	if err := os.Chmod(serverDir, 0700); err != nil {
+		return fmt.Errorf("failed to restrict server directory: %w", err)
 	}
 
 	// Parse token to get expiration time
@@ -116,12 +137,24 @@ name = %s
 	tempFile = nil // Prevent defer cleanup
 
 	if !replace {
-		// Link fails if the file exists (else, e.g. without hard links, rename).
-		err := os.Link(tempPath, authFilePath)
+		// Link fails if the file exists; without hard links, O_EXCL does.
+		defer os.Remove(tempPath)
+		err := linkFile(tempPath, authFilePath)
 		if err == nil || os.IsExist(err) {
-			os.Remove(tempPath)
 			return nil
 		}
+		f, err := os.OpenFile(authFilePath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if os.IsExist(err) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("failed to create auth.toml file: %w", err)
+		}
+		if _, err := f.WriteString(content); err != nil {
+			f.Close()
+			return fmt.Errorf("failed to write auth.toml content: %w", err)
+		}
+		return f.Close()
 	}
 
 	// Atomically rename temp file to final location

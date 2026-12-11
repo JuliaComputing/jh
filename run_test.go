@@ -165,3 +165,56 @@ func TestSetupJuliaCredentialsEnvTokenOnlyCreatesAuthFile(t *testing.T) {
 		}
 	}
 }
+
+func TestJuliaDepotPathExpandsTilde(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for env, want := range map[string]string{
+		"~": home,
+		"~" + string(filepath.Separator) + "depot" + string(filepath.ListSeparator) + "/other": filepath.Join(home, "depot"),
+		"~user/depot": "~user/depot",
+	} {
+		t.Setenv("JULIA_DEPOT_PATH", env)
+		if got, err := getJuliaDepotPath(); err != nil || got != want {
+			t.Errorf("JULIA_DEPOT_PATH=%q: depot = %q, %v; want %q", env, got, err, want)
+		}
+	}
+}
+
+func TestAuthFileDirectoryIsPrivate(t *testing.T) {
+	depot := t.TempDir()
+	t.Setenv("JULIA_DEPOT_PATH", depot)
+	dir := filepath.Join(depot, "servers", "jh.example.com")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	idt := makeJWT(t, JWTClaims{ExpiresAt: time.Now().Add(time.Hour).Unix()})
+	if err := createJuliaAuthFile("jh.example.com", &StoredToken{AccessToken: idt, IDToken: idt}); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Stat(dir); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Errorf("server directory mode = %v, %v; want 0700", fi.Mode().Perm(), err)
+	}
+}
+
+// Without hard links, an existing auth.toml is still never replaced.
+func TestCreateAuthFileIfMissingWithoutHardLinks(t *testing.T) {
+	t.Setenv("JULIA_DEPOT_PATH", t.TempDir())
+	old := linkFile
+	linkFile = func(string, string) error { return &os.LinkError{Op: "link", Err: os.ErrPermission} }
+	t.Cleanup(func() { linkFile = old })
+	idt := makeJWT(t, JWTClaims{ExpiresAt: time.Now().Add(time.Hour).Unix()})
+	if err := createJuliaAuthFileIfMissing("jh.example.com", &StoredToken{AccessToken: idt, IDToken: idt, RefreshToken: "first"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := createJuliaAuthFileIfMissing("jh.example.com", &StoredToken{AccessToken: idt, IDToken: idt, RefreshToken: "second"}); err != nil {
+		t.Fatal(err)
+	}
+	if tok, err := readServerToken("jh.example.com"); err != nil || tok.RefreshToken != "first" {
+		t.Errorf("auth.toml = %+v, %v; want the first login kept", tok, err)
+	}
+	path, _ := juliaAuthFilePath("jh.example.com")
+	if entries, _ := os.ReadDir(filepath.Dir(path)); len(entries) != 1 {
+		t.Errorf("server directory has %d entries; want only auth.toml", len(entries))
+	}
+}

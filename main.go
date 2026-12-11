@@ -63,23 +63,33 @@ func readConfigFileServer() (string, error) {
 	return "juliahub.com", nil // default if no server line found
 }
 
+// writeConfigFile atomically replaces ~/.juliahub, so a concurrent reader
+// never sees it without a server.
 func writeConfigFile(server string) error {
-	configPath := getConfigFilePath()
-	file, err := os.Create(configPath)
+	return writeFileAtomic(getConfigFilePath(), "server="+server+"\n")
+}
+
+// writeFileAtomic replaces path with content (0600) via a temporary file.
+func writeFileAtomic(path, content string) error {
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp.*")
 	if err != nil {
 		return err
 	}
-	defer file.Close()
-
-	_, err = fmt.Fprintf(file, "server=%s\n", server)
-	if err != nil {
+	defer os.Remove(f.Name())
+	if _, err := f.WriteString(content); err != nil {
+		f.Close()
 		return err
 	}
-
-	return os.Chmod(configPath, 0600)
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
 }
 
 func writeTokenToConfig(server string, token TokenResponse) error {
+	if err := keepLegacyLogin(server); err != nil {
+		return err
+	}
 	if err := createJuliaAuthFile(server, storedFromTokenResponse(server, token)); err != nil {
 		return err
 	}
