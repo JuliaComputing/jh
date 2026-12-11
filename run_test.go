@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestGetJuliaDepotPath(t *testing.T) {
@@ -49,7 +50,6 @@ func TestCreateJuliaAuthFile(t *testing.T) {
 	}
 
 	t.Run("writes auth.toml for a custom server", func(t *testing.T) {
-		stubAuthDiscovery(t, func(server string) string { return server })
 		if err := createJuliaAuthFile("nightly.juliahub.dev", token); err != nil {
 			t.Fatalf("createJuliaAuthFile: %v", err)
 		}
@@ -63,7 +63,7 @@ func TestCreateJuliaAuthFile(t *testing.T) {
 			`id_token = "` + token.IDToken + `"`,
 			`access_token = "access-xyz"`,
 			`refresh_token = "refresh-xyz"`,
-			`refresh_url = "https://nightly.juliahub.dev/dex/token"`,
+			`refresh_url = "https://nightly.juliahub.dev/auth/renew/token.toml/device/"`,
 			`expires_at = 1893456000`,
 			`user_name = "ab"`,
 		} {
@@ -73,46 +73,26 @@ func TestCreateJuliaAuthFile(t *testing.T) {
 		}
 	})
 
-	t.Run("JuliaHub.com-style server uses its auth. host", func(t *testing.T) {
-		stubAuthDiscovery(t, func(server string) string { return "auth." + server })
-		if err := createJuliaAuthFile("nightly-juliahub.juliahub.dev", token); err != nil {
+	t.Run("keeps the token's refresh_url and quotes strings", func(t *testing.T) {
+		withURL := *token
+		withURL.RefreshURL = "https://other.example.com/renew"
+		withURL.Name = `A "B" \ C`
+		if err := createJuliaAuthFile("localhost:8443", &withURL); err != nil {
 			t.Fatalf("createJuliaAuthFile: %v", err)
 		}
-		data, err := os.ReadFile(filepath.Join(depot, "servers", "nightly-juliahub.juliahub.dev", "auth.toml"))
+		// Pkg's directory name for a server with a port.
+		path := filepath.Join(depot, "servers", "localhost_8443", "auth.toml")
+		data, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := `refresh_url = "https://auth.nightly-juliahub.juliahub.dev/dex/token"`; !strings.Contains(string(data), want) {
-			t.Errorf("auth.toml missing %q\n---\n%s", want, data)
-		}
-	})
-
-	t.Run("the token's issuer names the refresh host without probing", func(t *testing.T) {
-		stubAuthDiscovery(t, func(server string) string {
-			t.Errorf("discovery probed %s although the token names its issuer", server)
-			return server
-		})
-		withIssuer := *token
-		withIssuer.AccessToken = makeJWT(t, JWTClaims{Issuer: "https://auth.com-style.juliahub.dev/dex"})
-		if err := createJuliaAuthFile("com-style.juliahub.dev", &withIssuer); err != nil {
-			t.Fatalf("createJuliaAuthFile: %v", err)
-		}
-		data, err := os.ReadFile(filepath.Join(depot, "servers", "com-style.juliahub.dev", "auth.toml"))
+		got, err := parseServerToken("localhost:8443", path, string(data))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := `refresh_url = "https://auth.com-style.juliahub.dev/dex/token"`; !strings.Contains(string(data), want) {
-			t.Errorf("auth.toml missing %q\n---\n%s", want, data)
-		}
-	})
-
-	t.Run("juliahub.com uses the auth.juliahub.com refresh host", func(t *testing.T) {
-		if err := createJuliaAuthFile("juliahub.com", token); err != nil {
-			t.Fatalf("createJuliaAuthFile: %v", err)
-		}
-		data, _ := os.ReadFile(filepath.Join(depot, "servers", "juliahub.com", "auth.toml"))
-		if !strings.Contains(string(data), `refresh_url = "https://auth.juliahub.com/dex/token"`) {
-			t.Errorf("expected auth.juliahub.com refresh url, got:\n%s", data)
+		if got.RefreshURL != withURL.RefreshURL || got.Name != withURL.Name || got.RefreshToken != "refresh-xyz" ||
+			got.AccessToken != "access-xyz" || got.Email != "a@b.com" || got.ExpiresIn != 3600 {
+			t.Errorf("round trip: %+v", got)
 		}
 	})
 
@@ -122,4 +102,119 @@ func TestCreateJuliaAuthFile(t *testing.T) {
 			t.Error("expected error for invalid id token")
 		}
 	})
+}
+
+func TestSetupJuliaCredentialsKeepsStoredLogin(t *testing.T) {
+	clearTokenEnv(t)
+	t.Setenv("HOME", t.TempDir())
+	depot := t.TempDir()
+	t.Setenv("JULIA_DEPOT_PATH", depot)
+	idt := makeJWT(t, JWTClaims{ExpiresAt: time.Now().Add(time.Hour).Unix()})
+	path := filepath.Join(depot, "servers", "jh.example.com", "auth.toml")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// As Pkg might have written it.
+	content := "# written by Pkg\nid_token = \"" + idt + "\"\naccess_token = \"" + idt + "\"\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeConfigFile("jh.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if err := setupJuliaCredentials(); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(path); string(data) != content {
+		t.Errorf("auth.toml was rewritten:\n%s", data)
+	}
+}
+
+func TestSetupJuliaCredentialsEnvTokenKeepsStoredLogin(t *testing.T) {
+	clearTokenEnv(t)
+	t.Setenv("HOME", t.TempDir())
+	idt := makeJWT(t, JWTClaims{ExpiresAt: time.Now().Add(time.Hour).Unix()})
+	if err := writeTokenToConfig("jh.example.com", TokenResponse{AccessToken: idt, IDToken: idt, RefreshToken: "keep"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envToken, longTermJWT(t, "https://jh.example.com/dex", time.Now().Add(time.Hour)))
+	if err := setupJuliaCredentials(); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envToken, "")
+	if tok, err := readStoredToken(); err != nil || tok.RefreshToken != "keep" {
+		t.Errorf("stored login after jh run with an env token: %+v, %v", tok, err)
+	}
+}
+
+func TestSetupJuliaCredentialsEnvTokenOnlyCreatesAuthFile(t *testing.T) {
+	clearTokenEnv(t)
+	t.Setenv("HOME", t.TempDir())
+	if err := writeConfigFile("jh.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	first := longTermJWT(t, "https://jh.example.com/dex", time.Now().Add(time.Hour))
+	for _, tok := range []string{first, longTermJWT(t, "https://jh.example.com/dex", time.Now().Add(2*time.Hour))} {
+		t.Setenv(envToken, tok)
+		if err := setupJuliaCredentials(); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv(envToken, "")
+		if got, err := readStoredToken(); err != nil || got.AccessToken != first {
+			t.Errorf("auth.toml: %+v, %v; want the first token", got, err)
+		}
+	}
+}
+
+func TestJuliaDepotPathExpandsTilde(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for env, want := range map[string]string{
+		"~": home,
+		"~" + string(filepath.Separator) + "depot" + string(filepath.ListSeparator) + "/other": filepath.Join(home, "depot"),
+		"~user/depot": "~user/depot",
+	} {
+		t.Setenv("JULIA_DEPOT_PATH", env)
+		if got, err := getJuliaDepotPath(); err != nil || got != want {
+			t.Errorf("JULIA_DEPOT_PATH=%q: depot = %q, %v; want %q", env, got, err, want)
+		}
+	}
+}
+
+func TestAuthFileDirectoryIsPrivate(t *testing.T) {
+	depot := t.TempDir()
+	t.Setenv("JULIA_DEPOT_PATH", depot)
+	dir := filepath.Join(depot, "servers", "jh.example.com")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	idt := makeJWT(t, JWTClaims{ExpiresAt: time.Now().Add(time.Hour).Unix()})
+	if err := createJuliaAuthFile("jh.example.com", &StoredToken{AccessToken: idt, IDToken: idt}); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Stat(dir); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Errorf("server directory mode = %v, %v; want 0700", fi.Mode().Perm(), err)
+	}
+}
+
+// Without hard links, an existing auth.toml is still never replaced.
+func TestCreateAuthFileIfMissingWithoutHardLinks(t *testing.T) {
+	t.Setenv("JULIA_DEPOT_PATH", t.TempDir())
+	old := linkFile
+	linkFile = func(string, string) error { return &os.LinkError{Op: "link", Err: os.ErrPermission} }
+	t.Cleanup(func() { linkFile = old })
+	idt := makeJWT(t, JWTClaims{ExpiresAt: time.Now().Add(time.Hour).Unix()})
+	if err := createJuliaAuthFileIfMissing("jh.example.com", &StoredToken{AccessToken: idt, IDToken: idt, RefreshToken: "first"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := createJuliaAuthFileIfMissing("jh.example.com", &StoredToken{AccessToken: idt, IDToken: idt, RefreshToken: "second"}); err != nil {
+		t.Fatal(err)
+	}
+	if tok, err := readServerToken("jh.example.com"); err != nil || tok.RefreshToken != "first" {
+		t.Errorf("auth.toml = %+v, %v; want the first login kept", tok, err)
+	}
+	path, _ := juliaAuthFilePath("jh.example.com")
+	if entries, _ := os.ReadDir(filepath.Dir(path)); len(entries) != 1 {
+		t.Errorf("server directory has %d entries; want only auth.toml", len(entries))
+	}
 }

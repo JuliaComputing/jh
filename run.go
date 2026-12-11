@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 )
 
 func getJuliaDepotPath() (string, error) {
@@ -14,6 +15,14 @@ func getJuliaDepotPath() (string, error) {
 		depotPaths := filepath.SplitList(juliaDepot)
 		if len(depotPaths) > 0 {
 			depotPath = depotPaths[0]
+		}
+		// Julia expands a leading ~ in each entry (expanduser).
+		if depotPath == "~" || strings.HasPrefix(depotPath, "~"+string(filepath.Separator)) {
+			homeDir, err := os.UserHomeDir()
+			if err != nil {
+				return "", fmt.Errorf("failed to get user home directory: %w", err)
+			}
+			depotPath = filepath.Join(homeDir, depotPath[1:])
 		}
 	}
 
@@ -30,15 +39,37 @@ func getJuliaDepotPath() (string, error) {
 }
 
 func createJuliaAuthFile(server string, token *StoredToken) error {
-	depotPath, err := getJuliaDepotPath()
+	return writeJuliaAuthFile(server, token, true)
+}
+
+// createJuliaAuthFileIfMissing writes token as server's auth.toml unless one
+// exists at the moment of writing (so one written meanwhile is not replaced).
+func createJuliaAuthFileIfMissing(server string, token *StoredToken) error {
+	return writeJuliaAuthFile(server, token, false)
+}
+
+func writeJuliaAuthFile(server string, token *StoredToken, replace bool) error {
+	authFilePath, err := juliaAuthFilePath(server)
 	if err != nil {
 		return err
 	}
+	return writeAuthFileAt(authFilePath, server, token, replace)
+}
 
-	// Create {depot}/servers/{server}/ directory
-	serverDir := filepath.Join(depotPath, "servers", server)
-	if err := os.MkdirAll(serverDir, 0755); err != nil {
+// linkFile is os.Link, replaceable in tests.
+var linkFile = os.Link
+
+func writeAuthFileAt(authFilePath, server string, token *StoredToken, replace bool) error {
+	// 0700: Pkg rewrites auth.toml with default-umask permissions when it
+	// refreshes, so the directory keeps the refresh token private.
+	serverDir := filepath.Dir(authFilePath)
+	if err := os.MkdirAll(serverDir, 0700); err != nil {
 		return fmt.Errorf("failed to create server directory: %w", err)
+	}
+	if fi, err := os.Stat(serverDir); err != nil || fi.Mode().Perm() != 0700 {
+		if err := os.Chmod(serverDir, 0700); err != nil {
+			return fmt.Errorf("failed to restrict server directory: %w", err)
+		}
 	}
 
 	// Parse token to get expiration time
@@ -47,37 +78,36 @@ func createJuliaAuthFile(server string, token *StoredToken) error {
 		return fmt.Errorf("failed to decode JWT token: %w", err)
 	}
 
-	// Calculate refresh URL. The token's issuer names the auth host, so no
-	// discovery probe is needed for a token we already hold.
-	rememberAuthServerFromToken(server, token.AccessToken)
-	refreshURL := fmt.Sprintf("https://%s/dex/token", authServerFor(server))
+	refreshURL := token.RefreshURL
+	if refreshURL == "" {
+		refreshURL = deviceRenewURL(server)
+	}
 
 	// Write TOML content
 	content := fmt.Sprintf(`expires_at = %d
-id_token = "%s"
-access_token = "%s"
-refresh_token = "%s"
-refresh_url = "%s"
+id_token = %s
+access_token = %s
+refresh_token = %s
+refresh_url = %s
 expires_in = %d
-user_email = "%s"
+user_email = %s
 expires = %d
-user_name = "%s"
-name = "%s"
+user_name = %s
+name = %s
 `,
 		claims.ExpiresAt,
-		token.IDToken,
-		token.AccessToken,
-		token.RefreshToken,
-		refreshURL,
+		tomlString(token.IDToken),
+		tomlString(token.AccessToken),
+		tomlString(token.RefreshToken),
+		tomlString(refreshURL),
 		token.ExpiresIn,
-		token.Email,
+		tomlString(token.Email),
 		claims.ExpiresAt,
-		claims.PreferredUsername,
-		token.Name,
+		tomlString(claims.PreferredUsername),
+		tomlString(token.Name),
 	)
 
 	// Use atomic write: write to temp file, then rename
-	authFilePath := filepath.Join(serverDir, "auth.toml")
 	tempFile, err := os.CreateTemp(serverDir, ".auth.toml.tmp.*")
 	if err != nil {
 		return fmt.Errorf("failed to create temporary auth file: %w", err)
@@ -108,6 +138,31 @@ name = "%s"
 	}
 	tempFile = nil // Prevent defer cleanup
 
+	if !replace {
+		// Link fails if the file exists; without hard links, O_EXCL does.
+		defer os.Remove(tempPath)
+		err := linkFile(tempPath, authFilePath)
+		if err == nil || os.IsExist(err) {
+			return nil
+		}
+		f, err := os.OpenFile(authFilePath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if os.IsExist(err) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("failed to create auth.toml file: %w", err)
+		}
+		_, err = f.WriteString(content)
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			os.Remove(authFilePath) // never leave a partial login behind
+			return fmt.Errorf("failed to write auth.toml file: %w", err)
+		}
+		return nil
+	}
+
 	// Atomically rename temp file to final location
 	if err := os.Rename(tempPath, authFilePath); err != nil {
 		return fmt.Errorf("failed to rename auth.toml file: %w", err)
@@ -116,8 +171,10 @@ name = "%s"
 	return nil
 }
 
-// setupJuliaCredentials ensures Julia authentication files are created
-// This should be called after successful authentication or token refresh
+// setupJuliaCredentials makes sure Julia has a valid login in the configured
+// server's auth.toml. A stored login already lives there (and is refreshed in
+// place), so only a token from the environment is written, and only where it
+// does not replace a stored login.
 func setupJuliaCredentials() error {
 	// Read server configuration
 	server, err := readConfigFile()
@@ -131,8 +188,27 @@ func setupJuliaCredentials() error {
 		return fmt.Errorf("authentication required: %w", err)
 	}
 
-	// Create Julia auth file
-	if err := createJuliaAuthFile(server, token); err != nil {
+	if token.legacy {
+		// Not moved to auth.toml (see readStoredTokenFile): give Julia a copy,
+		// as older jh versions did.
+		if err := createJuliaAuthFile(server, token); err != nil {
+			return fmt.Errorf("failed to create Julia auth file: %w", err)
+		}
+		return nil
+	}
+	if token.Source == "" {
+		// Rewriting the stored login could undo a refresh Pkg made meanwhile.
+		return nil
+	}
+	path, err := juliaAuthFilePath(server)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(path); err == nil {
+		fmt.Fprintf(os.Stderr, "Note: Julia uses the stored login in %s, not the token from %s.\n", path, token.Source)
+		return nil
+	}
+	if err := createJuliaAuthFileIfMissing(server, token); err != nil {
 		return fmt.Errorf("failed to create Julia auth file: %w", err)
 	}
 
