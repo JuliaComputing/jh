@@ -267,7 +267,11 @@ func keepLegacyLogin(server string) error {
 	if err != nil {
 		return err
 	}
-	if err := writeAuthFileAt(authFilePathIn(filepath.Join(home, ".julia"), legacy.Server), legacy.Server, legacy, false); err != nil {
+	path := authFilePathIn(filepath.Join(home, ".julia"), legacy.Server)
+	if _, err := os.Stat(path); err == nil {
+		return nil // an existing auth.toml is left as is
+	}
+	if err := writeAuthFileAt(path, legacy.Server, legacy, false); err != nil {
 		return fmt.Errorf("failed to keep the login for %s from %s: %w", legacy.Server, getConfigFilePath(), err)
 	}
 	return nil

@@ -66,8 +66,10 @@ func writeAuthFileAt(authFilePath, server string, token *StoredToken, replace bo
 	if err := os.MkdirAll(serverDir, 0700); err != nil {
 		return fmt.Errorf("failed to create server directory: %w", err)
 	}
-	if err := os.Chmod(serverDir, 0700); err != nil {
-		return fmt.Errorf("failed to restrict server directory: %w", err)
+	if fi, err := os.Stat(serverDir); err != nil || fi.Mode().Perm() != 0700 {
+		if err := os.Chmod(serverDir, 0700); err != nil {
+			return fmt.Errorf("failed to restrict server directory: %w", err)
+		}
 	}
 
 	// Parse token to get expiration time

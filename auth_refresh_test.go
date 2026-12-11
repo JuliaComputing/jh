@@ -400,3 +400,65 @@ func TestLoginKeepsLegacyLoginOfOtherServer(t *testing.T) {
 		t.Errorf("~/.juliahub = %q", data)
 	}
 }
+
+// A login re-read after a failed refresh is used only if it is for the same
+// server: the active server may have changed meanwhile.
+func TestEnsureValidTokenIgnoresOtherServerAfterFailure(t *testing.T) {
+	clearTokenEnv(t)
+	t.Setenv("HOME", t.TempDir())
+	expired := makeJWT(t, JWTClaims{ExpiresAt: time.Now().Add(-time.Hour).Unix()})
+	fresh := makeJWT(t, JWTClaims{ExpiresAt: time.Now().Add(time.Hour).Unix()})
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := createJuliaAuthFile("other.example.com", &StoredToken{AccessToken: fresh, IDToken: fresh, RefreshToken: "other"}); err != nil {
+			t.Error(err)
+		}
+		if err := writeConfigFile("other.example.com"); err != nil {
+			t.Error(err)
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+	old := refreshHTTPClient
+	refreshHTTPClient = srv.Client()
+	t.Cleanup(func() { refreshHTTPClient = old })
+	if err := createJuliaAuthFile("jh.example.com", &StoredToken{
+		AccessToken: expired, IDToken: expired, RefreshToken: "old", RefreshURL: srv.URL + "/renew",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeConfigFile("jh.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if tok, err := ensureValidToken(); err == nil {
+		t.Errorf("ensureValidToken = %+v; want the refusal, not other.example.com's login", tok)
+	}
+}
+
+// Logging in elsewhere doesn't write to ~/.julia when the legacy server
+// already has a login there (the depot may be read-only).
+func TestLoginKeepsExistingAuthFileOfLegacyServer(t *testing.T) {
+	clearTokenEnv(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	idt := makeJWT(t, JWTClaims{ExpiresAt: time.Now().Add(time.Hour).Unix()})
+	dir := filepath.Join(home, ".julia", "servers", "a.example.com")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "auth.toml"), []byte("existing"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	legacy := "server=a.example.com\naccess_token=" + idt + "\nrefresh_token=ref-a\nid_token=" + idt + "\n"
+	if err := os.WriteFile(filepath.Join(home, ".juliahub"), []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeTokenToConfig("b.example.com", TokenResponse{AccessToken: idt, IDToken: idt}); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Stat(dir); err != nil || fi.Mode().Perm() != 0o755 {
+		t.Errorf("~/.julia server directory touched: %v, %v", fi.Mode().Perm(), err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(dir, "auth.toml")); string(data) != "existing" {
+		t.Errorf("~/.julia auth.toml = %q", data)
+	}
+}
