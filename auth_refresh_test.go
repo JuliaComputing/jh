@@ -436,14 +436,18 @@ func TestEnsureValidTokenChecksSavableFirst(t *testing.T) {
 	if err := writeConfigFile("jh.example.com"); err != nil {
 		t.Fatal(err)
 	}
+	// A servers/<server> directory jh doesn't own: jh can't make it 0700.
 	path, _ := juliaAuthFilePath("jh.example.com")
-	if err := os.Chmod(filepath.Dir(path), 0o500); err != nil {
+	if err := os.Chmod(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.Chmod(filepath.Dir(path), 0o700) })
-	if _, err := ensureValidToken(); err == nil || !strings.Contains(err.Error(), filepath.Dir(path)) {
-		t.Errorf("ensureValidToken: %v; want an error naming %s", err, filepath.Dir(path))
+	old := chmodFile
+	chmodFile = func(string, os.FileMode) error { return os.ErrPermission }
+	t.Cleanup(func() { chmodFile = old })
+	if _, err := ensureValidToken(); err == nil || !strings.Contains(err.Error(), path) {
+		t.Errorf("ensureValidToken: %v; want an error naming %s", err, path)
 	}
+
 }
 
 // A login jh can't save (the depot isn't writable) fails, naming the path.

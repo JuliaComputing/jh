@@ -359,6 +359,9 @@ func checkLoginSavable(t *StoredToken) error {
 			return err
 		}
 		dir = filepath.Dir(path)
+		if err := prepareAuthDir(dir); err != nil {
+			return fmt.Errorf("a refreshed login could not be saved to %s: %w", path, err)
+		}
 	}
 	f, err := os.CreateTemp(dir, ".jh-write-check.*")
 	if err != nil {

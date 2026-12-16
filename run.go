@@ -64,15 +64,18 @@ func prepareAuthDir(dir string) error {
 		return fmt.Errorf("failed to create %s: %w", dir, err)
 	}
 	if fi, err := os.Stat(dir); err != nil || fi.Mode().Perm() != 0700 {
-		if err := os.Chmod(dir, 0700); err != nil {
+		if err := chmodFile(dir, 0700); err != nil {
 			return fmt.Errorf("failed to restrict %s to 0700: %w", dir, err)
 		}
 	}
 	return nil
 }
 
-// linkFile is os.Link, replaceable in tests.
-var linkFile = os.Link
+// linkFile and chmodFile are os.Link and os.Chmod, replaceable in tests.
+var (
+	linkFile  = os.Link
+	chmodFile = os.Chmod
+)
 
 func writeAuthFileAt(authFilePath, server string, token *StoredToken, replace bool) error {
 	serverDir := filepath.Dir(authFilePath)
