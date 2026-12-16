@@ -50,20 +50,42 @@ func isDexTokenURL(refreshURL string) bool {
 	return err == nil && strings.HasSuffix(strings.TrimSuffix(u.Path, "/"), "/dex/token")
 }
 
+// authFileReadRetries and authFileRetryDelay bound the retries of an
+// auth.toml read that finds no file or one that doesn't parse: Pkg's
+// mv(..., force=true) on Julia 1.10/1.11, or across filesystems, deletes
+// auth.toml before the new one lands.
+var (
+	authFileReadRetries = 5
+	authFileRetryDelay  = 50 * time.Millisecond
+)
+
 // readServerToken reads the login for server from its auth.toml.
 func readServerToken(server string) (*StoredToken, error) {
 	path, err := juliaAuthFilePath(server)
 	if err != nil {
 		return nil, err
 	}
+	for attempt := 0; ; attempt++ {
+		t, retry, err := readAuthFile(server, path)
+		if !retry || attempt >= authFileReadRetries {
+			return t, err
+		}
+		time.Sleep(authFileRetryDelay)
+	}
+}
+
+// readAuthFile reads the login for server from the auth.toml at path, and
+// says whether a failure may be Pkg replacing the file.
+func readAuthFile(server, path string) (*StoredToken, bool, error) {
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
-		return nil, fmt.Errorf("not logged in to %s (no %s); run 'jh auth login -s %s'", server, path, server)
+		return nil, true, fmt.Errorf("not logged in to %s (no %s); run 'jh auth login -s %s'", server, path, server)
 	}
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return parseServerToken(server, path, string(data))
+	t, err := parseServerToken(server, path, string(data))
+	return t, err != nil, err
 }
 
 func parseServerToken(server, path, data string) (*StoredToken, error) {
@@ -197,17 +219,16 @@ func storedFromTokenResponse(server string, resp TokenResponse) *StoredToken {
 // readLegacyLogin reads a login that jh versions before auth.toml stored in
 // ~/.juliahub. It returns nil when ~/.juliahub holds no token.
 func readLegacyLogin() (*StoredToken, error) {
-	file, err := os.Open(getConfigFilePath())
+	data, err := os.ReadFile(getConfigFilePath())
 	if os.IsNotExist(err) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("failed to open config file: %w", err)
+		return nil, fmt.Errorf("failed to read config file: %w", err)
 	}
-	defer file.Close()
 
-	token := &StoredToken{}
-	scanner := bufio.NewScanner(file)
+	token := &StoredToken{legacyConfig: string(data)}
+	scanner := bufio.NewScanner(strings.NewReader(string(data)))
 	for scanner.Scan() {
 		key, value, _ := strings.Cut(strings.TrimSpace(scanner.Text()), "=")
 		switch key {
@@ -246,18 +267,63 @@ func readLegacyLogin() (*StoredToken, error) {
 }
 
 // migrateLegacyLogin moves a login in ~/.juliahub into the server's auth.toml
-// and leaves only the server in ~/.juliahub. An existing auth.toml is left as
-// is, including one written meanwhile by a concurrent migration or Pkg.
+// (see storeLegacyLogin) and leaves only the server in ~/.juliahub, unless
+// ~/.juliahub changed meanwhile (such as a login to another server).
 func migrateLegacyLogin(legacy *StoredToken) error {
-	if err := createJuliaAuthFileIfMissing(legacy.Server, legacy); err != nil {
+	path, err := juliaAuthFilePath(legacy.Server)
+	if err != nil {
 		return err
 	}
-	return writeConfigFile(legacy.Server)
+	if err := storeLegacyLogin(path, legacy); err != nil {
+		return err
+	}
+	_, err = replaceFileIf(getConfigFilePath(), "server="+legacy.Server+"\n", &legacy.legacyConfig)
+	return err
+}
+
+// storeLegacyLogin writes legacy to the auth.toml at path. An existing one
+// holding a login jh can use is left as is, including one written meanwhile
+// by a concurrent migration or Pkg; one jh can't use (unparsable, or expired
+// without a refresh token) is replaced, unless legacy is unusable too.
+func storeLegacyLogin(path string, legacy *StoredToken) error {
+	exists, usable := authFileState(path, legacy.Server)
+	switch {
+	case !exists:
+		return writeAuthFileAt(path, legacy.Server, legacy, false)
+	case usable || !loginUsable(legacy):
+		return nil
+	default:
+		return writeAuthFileAt(path, legacy.Server, legacy, true)
+	}
+}
+
+// authFileState reports whether the auth.toml at path exists, and whether it
+// holds a login jh can use or refresh. A file that can't be read is taken as
+// usable, so it is left alone.
+func authFileState(path, server string) (exists, usable bool) {
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return false, false
+	}
+	if err != nil {
+		return true, true
+	}
+	t, err := parseServerToken(server, path, string(data))
+	return true, err == nil && loginUsable(t)
+}
+
+// loginUsable reports a login that is unexpired or can be refreshed.
+func loginUsable(t *StoredToken) bool {
+	if t.RefreshToken != "" {
+		return true
+	}
+	expired, err := isTokenExpired(t.AccessToken, t.ExpiresIn)
+	return err == nil && !expired
 }
 
 // keepLegacyLogin moves a login an older jh stored in ~/.juliahub for a server
-// other than server into ~/.julia (unless it has an auth.toml there), before
-// ~/.juliahub is rewritten for server.
+// other than server into ~/.julia (see storeLegacyLogin), before ~/.juliahub
+// is rewritten for server.
 func keepLegacyLogin(server string) error {
 	legacy, err := readLegacyLogin()
 	if err != nil || legacy == nil || strings.EqualFold(legacy.Server, server) {
@@ -268,10 +334,7 @@ func keepLegacyLogin(server string) error {
 		return err
 	}
 	path := authFilePathIn(filepath.Join(home, ".julia"), legacy.Server)
-	if _, err := os.Stat(path); err == nil {
-		return nil // an existing auth.toml is left as is
-	}
-	if err := writeAuthFileAt(path, legacy.Server, legacy, false); err != nil {
+	if err := storeLegacyLogin(path, legacy); err != nil {
 		return fmt.Errorf("failed to keep the login for %s from %s: %w", legacy.Server, getConfigFilePath(), err)
 	}
 	return nil
@@ -285,11 +348,38 @@ func usesDefaultDepot() bool {
 	return err == nil && herr == nil && filepath.Clean(depot) == filepath.Join(home, ".julia")
 }
 
+// checkLoginSavable makes sure that a refresh of t can be saved before its
+// refresh token is spent: the refresh token rotates, so a refresh that can't
+// be saved loses the login, for Pkg too.
+func checkLoginSavable(t *StoredToken) error {
+	dir := filepath.Dir(getConfigFilePath())
+	if !t.legacy {
+		path, err := juliaAuthFilePath(t.Server)
+		if err != nil {
+			return err
+		}
+		dir = filepath.Dir(path)
+	}
+	f, err := os.CreateTemp(dir, ".jh-write-check.*")
+	if err != nil {
+		return fmt.Errorf("a refreshed login could not be saved in %s: %w", dir, err)
+	}
+	f.Close()
+	return os.Remove(f.Name())
+}
+
 // saveLogin stores a (refreshed) login where it was read from: the server's
 // auth.toml, or ~/.juliahub for a login not moved from there.
 func saveLogin(t *StoredToken) error {
 	if !t.legacy {
-		return createJuliaAuthFile(t.Server, t)
+		path, err := juliaAuthFilePath(t.Server)
+		if err != nil {
+			return err
+		}
+		if err := writeAuthFileAt(path, t.Server, t, true); err != nil {
+			return fmt.Errorf("could not save the login to %s: %w", path, err)
+		}
+		return nil
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "server=%s\n", t.Server)
@@ -304,7 +394,27 @@ func saveLogin(t *StoredToken) error {
 	if t.ExpiresIn != 0 {
 		fmt.Fprintf(&b, "expires_in=%d\n", t.ExpiresIn)
 	}
-	return writeFileAtomic(getConfigFilePath(), b.String())
+	configPath := getConfigFilePath()
+	written, err := replaceFileIf(configPath, b.String(), &t.legacyConfig)
+	if err != nil {
+		return fmt.Errorf("could not save the login to %s: %w", configPath, err)
+	}
+	if written {
+		t.legacyConfig = b.String()
+		return nil
+	}
+	// ~/.juliahub changed meanwhile: a migration or a login to another server
+	// moved this login into ~/.julia, where this refresh replaces it.
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	path := authFilePathIn(filepath.Join(home, ".julia"), t.Server)
+	if err := writeAuthFileAt(path, t.Server, t, true); err != nil {
+		return fmt.Errorf("could not save the login to %s: %w", path, err)
+	}
+	t.legacy, t.legacyConfig = false, ""
+	return nil
 }
 
 // refreshHTTPClient makes token refresh requests.

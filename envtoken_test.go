@@ -17,6 +17,9 @@ func clearTokenEnv(t *testing.T) {
 	}
 	// Logins live in the Julia depot: keep tests away from the real one.
 	t.Setenv("JULIA_DEPOT_PATH", t.TempDir())
+	old := authFileRetryDelay
+	authFileRetryDelay = time.Millisecond
+	t.Cleanup(func() { authFileRetryDelay = old })
 }
 
 // longTermJWT is a token shaped like the platform's long-term tokens.
@@ -259,10 +262,11 @@ func TestNoValidTokenErrors(t *testing.T) {
 		t.Errorf("rejected env token: %v", err)
 	}
 
-	// No login at all.
+	// A stored login that can't be read is not final: Pkg may be replacing
+	// auth.toml.
 	t.Setenv(envToken, "")
-	if _, err := ensureValidToken(); !isNoValidToken(err) {
-		t.Errorf("no login: isNoValidToken(%v) = false", err)
+	if _, err := ensureValidToken(); err == nil || isNoValidToken(err) {
+		t.Errorf("no auth.toml: %v; want a retryable error", err)
 	}
 }
 

@@ -203,6 +203,41 @@ func TestReadStoredTokenKeepsExistingAuthFile(t *testing.T) {
 	}
 }
 
+// An auth.toml jh can't use (unparsable, or expired without a refresh
+// token) is replaced by a working login from an older jh's ~/.juliahub.
+func TestReadStoredTokenReplacesUnusableAuthFile(t *testing.T) {
+	expired := makeJWT(t, JWTClaims{ExpiresAt: time.Now().Add(-time.Hour).Unix()})
+	valid := makeJWT(t, JWTClaims{ExpiresAt: time.Now().Add(time.Hour).Unix()})
+	for name, content := range map[string]string{
+		"unparsable":          "not toml",
+		"expired, no refresh": "access_token = \"" + expired + "\"\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			clearTokenEnv(t)
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("JULIA_DEPOT_PATH", "")
+			path, _ := juliaAuthFilePath("jh.example.com")
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			config := "server=jh.example.com\naccess_token=" + valid + "\nrefresh_token=from-juliahub\nid_token=" + valid + "\n"
+			if err := os.WriteFile(filepath.Join(home, ".juliahub"), []byte(config), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if tok, err := readStoredToken(); err != nil || tok.RefreshToken != "from-juliahub" {
+				t.Errorf("readStoredToken = %+v, %v; want the ~/.juliahub login", tok, err)
+			}
+			if tok, err := readServerToken("jh.example.com"); err != nil || tok.RefreshToken != "from-juliahub" {
+				t.Errorf("auth.toml = %+v, %v; want the ~/.juliahub login", tok, err)
+			}
+		})
+	}
+}
+
 func TestReadStoredTokenNotLoggedIn(t *testing.T) {
 	clearTokenEnv(t)
 	t.Setenv("HOME", t.TempDir())

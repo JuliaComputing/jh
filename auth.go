@@ -60,6 +60,14 @@ type StoredToken struct {
 	// legacy marks a login still kept in ~/.juliahub as older jh versions
 	// did (not moved to auth.toml); saveLogin writes it back there.
 	legacy bool
+	// legacyConfig is the content of ~/.juliahub a legacy login was read
+	// from: it is rewritten only while it still holds that.
+	legacyConfig string
+}
+
+// keepOrigin makes t, a refresh of from, be saved where from was read from.
+func (t *StoredToken) keepOrigin(from *StoredToken) {
+	t.legacy, t.legacyConfig = from.legacy, from.legacyConfig
 }
 
 func decodeJWT(tokenString string) (*JWTClaims, error) {
@@ -143,7 +151,7 @@ func readStoredTokenFile() (*StoredToken, error) {
 		return nil, err
 	}
 	// Moved only into ~/.julia, so a one-off JULIA_DEPOT_PATH (e.g. a temporary
-	// depot) cannot take the login with it. An existing auth.toml wins.
+	// depot) cannot take the login with it. A usable existing auth.toml wins.
 	if legacy != nil {
 		moved := false
 		if usesDefaultDepot() {
@@ -155,7 +163,7 @@ func readStoredTokenFile() (*StoredToken, error) {
 		}
 		if !moved {
 			if path, err := juliaAuthFilePath(legacy.Server); err == nil {
-				if _, err := os.Stat(path); err == nil {
+				if _, usable := authFileState(path, legacy.Server); usable {
 					return readServerToken(legacy.Server)
 				}
 			}
@@ -534,13 +542,20 @@ func postTokenForm(client *http.Client, tokenURL string, form url.Values) (*Toke
 // discovery).
 func refreshToken(stored *StoredToken) (*StoredToken, error) {
 	if stored.RefreshURL != "" && !isDexTokenURL(stored.RefreshURL) {
-		// JuliaHub's renew endpoint answers a refused token with a 500 too:
-		// dex then says whether the token was refused.
 		t, err := renewToken(stored)
-		if !errors.Is(err, errRenewUnsupported) && !errors.Is(err, errTokenEndpointUnavailable) {
+		// JuliaHub's renew endpoint answers a refused token with a 500 too:
+		// dex then says whether the token was refused. Only for jh's own
+		// device logins: dex refuses a refresh token issued to another client
+		// (PkgAuthentication, the VS Code extension), which says nothing.
+		unavailable := errors.Is(err, errTokenEndpointUnavailable) && stored.RefreshURL == deviceRenewURL(stored.Server)
+		if !errors.Is(err, errRenewUnsupported) && !unavailable {
 			return t, err
 		}
+		renewErr := err
 		t, err = refreshAtDex(stored)
+		if unavailable && isNoValidToken(err) {
+			return nil, renewErr // maybe only a short outage: retryable
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -621,7 +636,11 @@ func refreshRejectedToken() (*StoredToken, error) {
 func validToken(force bool) (*StoredToken, error) {
 	storedToken, err := readStoredToken()
 	if err != nil {
-		return nil, &noValidTokenError{fmt.Errorf("failed to read stored token: %w", err)}
+		if _, ok, _ := storedTokenFromEnv(); ok {
+			return nil, &noValidTokenError{fmt.Errorf("failed to read the token: %w", err)}
+		}
+		// Not final: Pkg may be replacing auth.toml.
+		return nil, fmt.Errorf("failed to read stored token: %w", err)
 	}
 
 	// Check if token is expired
@@ -652,6 +671,12 @@ func validToken(force bool) (*StoredToken, error) {
 		return nil, &noValidTokenError{errExpiredUnrefreshable(storedToken)}
 	}
 
+	if err := checkLoginSavable(storedToken); err != nil {
+		if !expired && !force {
+			return storedToken, nil // still valid for a little while
+		}
+		return nil, fmt.Errorf("cannot refresh the token: %w", err)
+	}
 	refreshedToken, err := refreshToken(storedToken)
 	if err != nil {
 		// Pkg or another jh may have rotated the shared refresh token first:
@@ -672,7 +697,7 @@ func validToken(force bool) (*StoredToken, error) {
 		}
 		return nil, fmt.Errorf("failed to refresh token: %w", err)
 	}
-	refreshedToken.legacy = storedToken.legacy
+	refreshedToken.keepOrigin(storedToken)
 	if err := saveLogin(refreshedToken); err != nil {
 		return nil, fmt.Errorf("failed to save refreshed token: %w", err)
 	}

@@ -71,32 +71,46 @@ func writeConfigFile(server string) error {
 
 // writeFileAtomic replaces path with content (0600) via a temporary file.
 func writeFileAtomic(path, content string) error {
+	_, err := replaceFileIf(path, content, nil)
+	return err
+}
+
+// replaceFileIf is writeFileAtomic, done only if path still holds *old right
+// before the rename (when old is not nil). It reports whether it wrote.
+func replaceFileIf(path, content string, old *string) (bool, error) {
 	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp.*")
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer os.Remove(f.Name())
 	if _, err := f.WriteString(content); err != nil {
 		f.Close()
-		return err
+		return false, err
 	}
 	if err := f.Close(); err != nil {
-		return err
+		return false, err
 	}
-	return os.Rename(f.Name(), path)
+	if old != nil {
+		if cur, err := os.ReadFile(path); err != nil || string(cur) != *old {
+			return false, nil
+		}
+	}
+	return true, os.Rename(f.Name(), path)
 }
 
 func writeTokenToConfig(server string, token TokenResponse) error {
 	if err := keepLegacyLogin(server); err != nil {
 		return err
 	}
-	if err := createJuliaAuthFile(server, storedFromTokenResponse(server, token)); err != nil {
+	path, err := juliaAuthFilePath(server)
+	if err != nil {
 		return err
 	}
+	if err := writeAuthFileAt(path, server, storedFromTokenResponse(server, token), true); err != nil {
+		return fmt.Errorf("could not save the login to %s: %w", path, err)
+	}
 	if !usesDefaultDepot() {
-		if path, err := juliaAuthFilePath(server); err == nil {
-			fmt.Fprintf(os.Stderr, "Warning: JULIA_DEPOT_PATH is set, so the login is stored in %s, not ~/.julia; jh and Julia only find it while JULIA_DEPOT_PATH starts with that depot.\n", path)
-		}
+		fmt.Fprintf(os.Stderr, "Warning: JULIA_DEPOT_PATH is set, so the login is stored in %s, not ~/.julia; jh and Julia only find it while JULIA_DEPOT_PATH starts with that depot.\n", path)
 	}
 	return writeConfigFile(server)
 }
@@ -188,8 +202,9 @@ JULIA_PKG_SERVER):
   JULIAHUB_SERVER       e.g. juliahub.example.com (JULIAHUB_HOST also works)
 
 A token in the environment takes precedence over the stored login, which is
-then not read and never replaced ('jh run' writes the token to Julia's
-auth.toml only for a server without one). Alternatively, store a long-term
+then not read and never replaced. It is only used by jh itself: it is never
+written anywhere, so 'jh run' does not pass it to Julia (Julia uses the stored
+login in auth.toml, if there is one). Alternatively, store a long-term
 token as the login with 'jh auth login --with-token'. Long-term tokens are not
 refreshed: when one expires, jh reports it and a new one is needed.`,
 }
@@ -244,7 +259,8 @@ This command will:
 
 		// Save token and server to config file
 		if err := writeTokenToConfig(server, *token); err != nil {
-			fmt.Printf("Warning: Failed to save auth config: %v\n", err)
+			fmt.Fprintf(os.Stderr, "Login failed: %v\n", err)
+			os.Exit(1)
 		}
 
 		fmt.Println("Successfully authenticated!")
@@ -274,12 +290,16 @@ configured server.`,
 
 		fmt.Printf("Refreshing token for server: %s\n", storedToken.Server)
 
+		if err := checkLoginSavable(storedToken); err != nil {
+			fmt.Printf("Cannot refresh: %v\n", err)
+			os.Exit(1)
+		}
 		refreshedToken, err := refreshToken(storedToken)
 		if err != nil {
 			fmt.Printf("Failed to refresh token: %v\n", err)
 			os.Exit(1)
 		}
-		refreshedToken.legacy = storedToken.legacy
+		refreshedToken.keepOrigin(storedToken)
 		if err := saveLogin(refreshedToken); err != nil {
 			fmt.Printf("Failed to save refreshed token: %v\n", err)
 			os.Exit(1)
@@ -2412,6 +2432,9 @@ var runSetupCmd = &cobra.Command{
 This command:
 1. Ensures you have valid JuliaHub authentication
 2. Creates/updates Julia authentication files (~/.julia/servers/<server>/auth.toml)
+
+A token from JULIAHUB_TOKEN or JULIAHUB_TOKEN_FILE is not passed to Julia: it
+is only for jh itself, and jh prints a warning.
 
 Credentials are automatically setup when:
 - Running 'jh auth login'

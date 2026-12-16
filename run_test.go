@@ -147,22 +147,24 @@ func TestSetupJuliaCredentialsEnvTokenKeepsStoredLogin(t *testing.T) {
 	}
 }
 
-func TestSetupJuliaCredentialsEnvTokenOnlyCreatesAuthFile(t *testing.T) {
+// A token from the environment is only for jh: it is never written.
+func TestSetupJuliaCredentialsNeverWritesEnvToken(t *testing.T) {
 	clearTokenEnv(t)
-	t.Setenv("HOME", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
 	if err := writeConfigFile("jh.example.com"); err != nil {
 		t.Fatal(err)
 	}
-	first := longTermJWT(t, "https://jh.example.com/dex", time.Now().Add(time.Hour))
-	for _, tok := range []string{first, longTermJWT(t, "https://jh.example.com/dex", time.Now().Add(2*time.Hour))} {
-		t.Setenv(envToken, tok)
-		if err := setupJuliaCredentials(); err != nil {
-			t.Fatal(err)
-		}
-		t.Setenv(envToken, "")
-		if got, err := readStoredToken(); err != nil || got.AccessToken != first {
-			t.Errorf("auth.toml: %+v, %v; want the first token", got, err)
-		}
+	t.Setenv(envToken, longTermJWT(t, "https://jh.example.com/dex", time.Now().Add(time.Hour)))
+	if err := setupJuliaCredentials(); err != nil {
+		t.Fatal(err)
+	}
+	path, _ := juliaAuthFilePath("jh.example.com")
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("%s written from the env token (%v)", path, err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(home, ".juliahub")); string(data) != "server=jh.example.com\n" {
+		t.Errorf("~/.juliahub = %q", data)
 	}
 }
 

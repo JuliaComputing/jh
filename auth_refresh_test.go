@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -372,9 +373,154 @@ func TestEnsureValidTokenRenewServerError(t *testing.T) {
 		t.Errorf("ensureValidToken = %+v, %v; want Pkg's login", tok, err)
 	}
 
+	// Not jh's own renew URL: no dex retry (dex may refuse another client's
+	// token), and the 500 stays retryable.
 	pkgRotates = false
-	if _, err := refreshToken(stale); !isNoValidToken(err) || !strings.Contains(err.Error(), "invalid_grant") {
-		t.Errorf("refreshToken after a renew 500 = %v; want dex's refusal", err)
+	if _, err := refreshToken(stale); isNoValidToken(err) || !errors.Is(err, errTokenEndpointUnavailable) {
+		t.Errorf("refreshToken after a renew 500 = %v; want the retryable 500", err)
+	}
+}
+
+// For jh's own renew URL, a 5xx falls back to dex; a dex refusal then returns
+// the retryable 5xx, as the renew endpoint may only be down for now.
+func TestRefreshDeviceRenewServerError(t *testing.T) {
+	fresh := makeJWT(t, JWTClaims{ExpiresAt: time.Now().Add(time.Hour).Unix()})
+	dexRefuses := true
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth/renew/token.toml/device/":
+			w.WriteHeader(http.StatusBadGateway)
+		case "/dex/token":
+			if dexRefuses {
+				w.WriteHeader(http.StatusBadRequest)
+				fmt.Fprint(w, `{"error":"invalid_grant"}`)
+				return
+			}
+			fmt.Fprintf(w, `{"access_token":%q,"id_token":%q,"refresh_token":"rotated"}`, fresh, fresh)
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+	old := refreshHTTPClient
+	refreshHTTPClient = srv.Client()
+	t.Cleanup(func() { refreshHTTPClient = old })
+	host := strings.TrimPrefix(srv.URL, "https://")
+	stubAuthDiscovery(t, func(string) string { return host })
+	stored := &StoredToken{Server: host, AccessToken: fresh, IDToken: fresh, RefreshToken: "old", RefreshURL: deviceRenewURL(host)}
+
+	if _, err := refreshToken(stored); isNoValidToken(err) || !errors.Is(err, errTokenEndpointUnavailable) {
+		t.Errorf("dex refused: %v; want the retryable 502", err)
+	}
+	dexRefuses = false
+	if tok, err := refreshToken(stored); err != nil || tok.RefreshToken != "rotated" || tok.RefreshURL != deviceRenewURL(host) {
+		t.Errorf("dex took it: %+v, %v", tok, err)
+	}
+}
+
+// A refresh that couldn't be saved would spend the rotating refresh token:
+// jh checks first, and doesn't send it.
+func TestEnsureValidTokenChecksSavableFirst(t *testing.T) {
+	clearTokenEnv(t)
+	t.Setenv("HOME", t.TempDir())
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("refresh request %s; want none", r.URL.Path)
+	}))
+	defer srv.Close()
+	expired := makeJWT(t, JWTClaims{ExpiresAt: time.Now().Add(-time.Hour).Unix()})
+	if err := createJuliaAuthFile("jh.example.com", &StoredToken{
+		AccessToken: expired, IDToken: expired, RefreshToken: "old", RefreshURL: srv.URL + "/renew",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeConfigFile("jh.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	path, _ := juliaAuthFilePath("jh.example.com")
+	if err := os.Chmod(filepath.Dir(path), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(filepath.Dir(path), 0o700) })
+	if _, err := ensureValidToken(); err == nil || !strings.Contains(err.Error(), filepath.Dir(path)) {
+		t.Errorf("ensureValidToken: %v; want an error naming %s", err, filepath.Dir(path))
+	}
+}
+
+// A login jh can't save (the depot isn't writable) fails, naming the path.
+func TestLoginFailsWhenDepotNotWritable(t *testing.T) {
+	clearTokenEnv(t)
+	t.Setenv("HOME", t.TempDir())
+	depot := t.TempDir()
+	t.Setenv("JULIA_DEPOT_PATH", depot)
+	if err := os.Chmod(depot, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(depot, 0o700) })
+	idt := makeJWT(t, JWTClaims{ExpiresAt: time.Now().Add(time.Hour).Unix()})
+	err := writeTokenToConfig("jh.example.com", TokenResponse{AccessToken: idt, IDToken: idt})
+	if err == nil || !strings.Contains(err.Error(), depot) {
+		t.Errorf("writeTokenToConfig: %v; want an error naming %s", err, depot)
+	}
+	if s, _ := readConfigFileServer(); s == "jh.example.com" {
+		t.Error("~/.juliahub switched to a server without a saved login")
+	}
+}
+
+// Migration doesn't undo a login to another server finished meanwhile.
+func TestMigrationKeepsConcurrentServerSwitch(t *testing.T) {
+	clearTokenEnv(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("JULIA_DEPOT_PATH", "")
+	idt := makeJWT(t, JWTClaims{ExpiresAt: time.Now().Add(time.Hour).Unix()})
+	config := "server=a.example.com\naccess_token=" + idt + "\nrefresh_token=ref-a\nid_token=" + idt + "\n"
+	if err := os.WriteFile(filepath.Join(home, ".juliahub"), []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := readLegacyLogin()
+	if err != nil || legacy == nil {
+		t.Fatalf("readLegacyLogin = %+v, %v", legacy, err)
+	}
+	if err := writeConfigFile("b.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateLegacyLogin(legacy); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := readConfigFileServer(); s != "b.example.com" {
+		t.Errorf("active server = %s; want b.example.com", s)
+	}
+
+	// Nor does saving a refresh of the legacy login: it goes to ~/.julia.
+	legacy.RefreshToken = "rotated"
+	if err := saveLogin(legacy); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := readConfigFileServer(); s != "b.example.com" {
+		t.Errorf("active server after saving = %s; want b.example.com", s)
+	}
+	if tok, err := readServerToken("a.example.com"); err != nil || tok.RefreshToken != "rotated" {
+		t.Errorf("a.example.com in ~/.julia = %+v, %v; want the refresh", tok, err)
+	}
+}
+
+// While Pkg replaces auth.toml (delete, then move), a read waits for it.
+func TestReadServerTokenWaitsForReplacement(t *testing.T) {
+	clearTokenEnv(t)
+	authFileRetryDelay = 20 * time.Millisecond
+	idt := makeJWT(t, JWTClaims{ExpiresAt: time.Now().Add(time.Hour).Unix()})
+	path, _ := juliaAuthFilePath("jh.example.com")
+	done := make(chan error)
+	go func() {
+		time.Sleep(30 * time.Millisecond)
+		done <- createJuliaAuthFile("jh.example.com", &StoredToken{AccessToken: idt, IDToken: idt, RefreshToken: "new"})
+	}()
+	tok, err := readServerToken("jh.example.com")
+	if werr := <-done; werr != nil {
+		t.Fatal(werr)
+	}
+	if err != nil || tok.RefreshToken != "new" {
+		t.Errorf("readServerToken = %+v, %v; want the login written to %s meanwhile", tok, err, path)
 	}
 }
 
@@ -445,7 +591,8 @@ func TestLoginKeepsExistingAuthFileOfLegacyServer(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "auth.toml"), []byte("existing"), 0o600); err != nil {
+	existing := "access_token = \"" + idt + "\"\nrefresh_token = \"existing\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "auth.toml"), []byte(existing), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	legacy := "server=a.example.com\naccess_token=" + idt + "\nrefresh_token=ref-a\nid_token=" + idt + "\n"
@@ -458,7 +605,7 @@ func TestLoginKeepsExistingAuthFileOfLegacyServer(t *testing.T) {
 	if fi, err := os.Stat(dir); err != nil || fi.Mode().Perm() != 0o755 {
 		t.Errorf("~/.julia server directory touched: %v, %v", fi.Mode().Perm(), err)
 	}
-	if data, _ := os.ReadFile(filepath.Join(dir, "auth.toml")); string(data) != "existing" {
+	if data, _ := os.ReadFile(filepath.Join(dir, "auth.toml")); string(data) != existing {
 		t.Errorf("~/.julia auth.toml = %q", data)
 	}
 }
