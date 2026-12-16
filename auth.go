@@ -63,11 +63,13 @@ type StoredToken struct {
 	// legacyConfig is the content of ~/.juliahub a legacy login was read
 	// from: it is rewritten only while it still holds that.
 	legacyConfig string
+	// refreshedFrom is the refresh token this login was refreshed with.
+	refreshedFrom string
 }
 
 // keepOrigin makes t, a refresh of from, be saved where from was read from.
 func (t *StoredToken) keepOrigin(from *StoredToken) {
-	t.legacy, t.legacyConfig = from.legacy, from.legacyConfig
+	t.legacy, t.legacyConfig, t.refreshedFrom = from.legacy, from.legacyConfig, from.RefreshToken
 }
 
 func decodeJWT(tokenString string) (*JWTClaims, error) {
@@ -163,7 +165,7 @@ func readStoredTokenFile() (*StoredToken, error) {
 		}
 		if !moved {
 			if path, err := juliaAuthFilePath(legacy.Server); err == nil {
-				if _, usable := authFileState(path, legacy.Server); usable {
+				if _, _, usable := authFileState(path, legacy.Server); usable {
 					return readServerToken(legacy.Server)
 				}
 			}

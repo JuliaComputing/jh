@@ -77,16 +77,11 @@ var (
 	chmodFile = os.Chmod
 )
 
-func writeAuthFileAt(authFilePath, server string, token *StoredToken, replace bool) error {
-	serverDir := filepath.Dir(authFilePath)
-	if err := prepareAuthDir(serverDir); err != nil {
-		return err
-	}
-
-	// Parse token to get expiration time
+// authFileContent is the auth.toml Pkg reads for token.
+func authFileContent(server string, token *StoredToken) (string, error) {
 	claims, err := decodeJWT(token.IDToken)
 	if err != nil {
-		return fmt.Errorf("failed to decode JWT token: %w", err)
+		return "", fmt.Errorf("failed to decode JWT token: %w", err)
 	}
 
 	refreshURL := token.RefreshURL
@@ -94,8 +89,7 @@ func writeAuthFileAt(authFilePath, server string, token *StoredToken, replace bo
 		refreshURL = deviceRenewURL(server)
 	}
 
-	// Write TOML content
-	content := fmt.Sprintf(`expires_at = %d
+	return fmt.Sprintf(`expires_at = %d
 id_token = %s
 access_token = %s
 refresh_token = %s
@@ -116,7 +110,31 @@ name = %s
 		claims.ExpiresAt,
 		tomlString(claims.PreferredUsername),
 		tomlString(token.Name),
-	)
+	), nil
+}
+
+// replaceAuthFileIf writes token to the auth.toml at path only if the file
+// still holds old right before the rename; it reports whether it wrote.
+func replaceAuthFileIf(path, server string, token *StoredToken, old string) (bool, error) {
+	if err := prepareAuthDir(filepath.Dir(path)); err != nil {
+		return false, err
+	}
+	content, err := authFileContent(server, token)
+	if err != nil {
+		return false, err
+	}
+	return replaceFileIf(path, content, &old)
+}
+
+func writeAuthFileAt(authFilePath, server string, token *StoredToken, replace bool) error {
+	serverDir := filepath.Dir(authFilePath)
+	if err := prepareAuthDir(serverDir); err != nil {
+		return err
+	}
+	content, err := authFileContent(server, token)
+	if err != nil {
+		return err
+	}
 
 	// Use atomic write: write to temp file, then rename
 	tempFile, err := os.CreateTemp(serverDir, ".auth.toml.tmp.*")

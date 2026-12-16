@@ -286,30 +286,32 @@ func migrateLegacyLogin(legacy *StoredToken) error {
 // by a concurrent migration or Pkg; one jh can't use (unparsable, or expired
 // without a refresh token) is replaced, unless legacy is unusable too.
 func storeLegacyLogin(path string, legacy *StoredToken) error {
-	exists, usable := authFileState(path, legacy.Server)
+	data, exists, usable := authFileState(path, legacy.Server)
 	switch {
 	case !exists:
 		return writeAuthFileAt(path, legacy.Server, legacy, false)
 	case usable || !loginUsable(legacy):
 		return nil
 	default:
-		return writeAuthFileAt(path, legacy.Server, legacy, true)
+		// Not over a login saved meanwhile.
+		_, err := replaceAuthFileIf(path, legacy.Server, legacy, data)
+		return err
 	}
 }
 
-// authFileState reports whether the auth.toml at path exists, and whether it
-// holds a login jh can use or refresh. A file that can't be read is taken as
-// usable, so it is left alone.
-func authFileState(path, server string) (exists, usable bool) {
-	data, err := os.ReadFile(path)
+// authFileState reads the auth.toml at path and reports whether it exists,
+// and whether it holds a login jh can use or refresh. A file that can't be
+// read is taken as usable, so it is left alone.
+func authFileState(path, server string) (data string, exists, usable bool) {
+	b, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
-		return false, false
+		return "", false, false
 	}
 	if err != nil {
-		return true, true
+		return "", true, true
 	}
-	t, err := parseServerToken(server, path, string(data))
-	return true, err == nil && loginUsable(t)
+	t, err := parseServerToken(server, path, string(b))
+	return string(b), true, err == nil && loginUsable(t)
 }
 
 // loginUsable reports a login that is unexpired or can be refreshed.
@@ -407,16 +409,23 @@ func saveLogin(t *StoredToken) error {
 		return nil
 	}
 	// ~/.juliahub changed meanwhile: a migration or a login to another server
-	// moved this login into ~/.julia, where this refresh replaces it.
+	// moved this login into ~/.julia, where this refresh replaces it. A login
+	// saved there since (not the one refreshed) is kept.
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return err
 	}
 	path := authFilePathIn(filepath.Join(home, ".julia"), t.Server)
-	if err := writeAuthFileAt(path, t.Server, t, true); err != nil {
+	t.legacy, t.legacyConfig = false, ""
+	data, exists, usable := authFileState(path, t.Server)
+	if !exists {
+		err = writeAuthFileAt(path, t.Server, t, false)
+	} else if cur, perr := parseServerToken(t.Server, path, data); !usable || (perr == nil && cur.RefreshToken == t.refreshedFrom) {
+		_, err = replaceAuthFileIf(path, t.Server, t, data)
+	}
+	if err != nil {
 		return fmt.Errorf("could not save the login to %s: %w", path, err)
 	}
-	t.legacy, t.legacyConfig = false, ""
 	return nil
 }
 

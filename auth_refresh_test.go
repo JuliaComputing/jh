@@ -496,8 +496,9 @@ func TestMigrationKeepsConcurrentServerSwitch(t *testing.T) {
 	}
 
 	// Nor does saving a refresh of the legacy login: it goes to ~/.julia.
-	legacy.RefreshToken = "rotated"
-	if err := saveLogin(legacy); err != nil {
+	refreshed := &StoredToken{Server: "a.example.com", AccessToken: idt, IDToken: idt, RefreshToken: "rotated"}
+	refreshed.keepOrigin(legacy)
+	if err := saveLogin(refreshed); err != nil {
 		t.Fatal(err)
 	}
 	if s, _ := readConfigFileServer(); s != "b.example.com" {
@@ -505,6 +506,19 @@ func TestMigrationKeepsConcurrentServerSwitch(t *testing.T) {
 	}
 	if tok, err := readServerToken("a.example.com"); err != nil || tok.RefreshToken != "rotated" {
 		t.Errorf("a.example.com in ~/.julia = %+v, %v; want the refresh", tok, err)
+	}
+
+	// A new login saved there meanwhile is kept.
+	if err := createJuliaAuthFile("a.example.com", &StoredToken{AccessToken: idt, IDToken: idt, RefreshToken: "new-login"}); err != nil {
+		t.Fatal(err)
+	}
+	again := &StoredToken{Server: "a.example.com", AccessToken: idt, IDToken: idt, RefreshToken: "rotated-again"}
+	again.keepOrigin(legacy)
+	if err := saveLogin(again); err != nil {
+		t.Fatal(err)
+	}
+	if tok, err := readServerToken("a.example.com"); err != nil || tok.RefreshToken != "new-login" {
+		t.Errorf("a.example.com in ~/.julia = %+v, %v; want the new login", tok, err)
 	}
 }
 
