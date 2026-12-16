@@ -87,6 +87,10 @@ func replaceFileIf(path, content string, old *string) (bool, error) {
 		f.Close()
 		return false, err
 	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return false, err
+	}
 	if err := f.Close(); err != nil {
 		return false, err
 	}
