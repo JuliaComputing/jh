@@ -822,3 +822,113 @@ func TestScriptedSubmitCall(t *testing.T) {
 		}
 	}
 }
+
+func TestExposedPortProduct(t *testing.T) {
+	images := []JobImage{{Key: "julia", Type: "base-cpu"}, {Key: "julia", Tag: "1.10", Type: "option-cpu"}}
+	other := []JobImage{{Key: "juliapumas", Type: "base-cpu"}}
+	port := jobProductFeatures{Port: true, Authentication: true, Password: true, CustomDNS: true}
+	products := []JobProduct{
+		{Name: "standard-batch", ComputeType: "batch", InputType: "userinput", Images: images},
+		{Name: "package-interactive", ComputeType: "distributed-interactive", InputType: "package", Images: images, Features: port},
+		{Name: "deployment", ComputeType: "deployment", InputType: "userinput", Images: images, Features: port},
+		{Name: "standard-interactive", ComputeType: "distributed-interactive", InputType: "userinput", Images: images, Features: port},
+		{Name: "pumas-batch", ComputeType: "batch", InputType: "userinput", Images: other},
+	}
+	for name, want := range map[string]string{"standard-batch": "standard-interactive", "standard-interactive": "standard-interactive", "deployment": "deployment"} {
+		p, err := exposedPortProduct(products, name)
+		if err != nil || p.Name != want {
+			t.Errorf("%s: got %q, %v; want %s", name, p.Name, err, want)
+		}
+	}
+	if _, err := exposedPortProduct(products, "pumas-batch"); err == nil || !strings.Contains(err.Error(), "cannot expose a port") {
+		t.Errorf("pumas-batch: err = %v", err)
+	}
+	if _, err := exposedPortProduct(products, "nope"); err == nil {
+		t.Error("unknown product: want an error")
+	}
+	twin := products[3]
+	twin.Name = "other-interactive"
+	if _, err := exposedPortProduct(append(products, twin), "standard-batch"); err == nil || !strings.Contains(err.Error(), "several") {
+		t.Errorf("two twins: err = %v", err)
+	}
+	if err := checkExposeFeatures(JobProduct{Name: "x", Features: jobProductFeatures{Port: true}}, JobSubmission{Port: 8000, DNSPrefix: "abc"}); err == nil {
+		t.Error("--dns-prefix on a product without custom_dns: want an error")
+	}
+	if err := checkExposeFeatures(products[3], JobSubmission{Port: 8000, Access: "password", Password: "secret123", DNSPrefix: "abc"}); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestValidateExposeOptions(t *testing.T) {
+	for _, port := range []int{1025, 8000, 9008, 9010, 23399, 23500, 32767} {
+		if _, err := validateExposeOptions(jobSubmitOptions{Port: port}); err != nil {
+			t.Errorf("port %d: %v", port, err)
+		}
+	}
+	for _, port := range []int{-1, 80, 1024, 9009, 23400, 23499, 32768} {
+		if _, err := validateExposeOptions(jobSubmitOptions{Port: port}); err == nil {
+			t.Errorf("port %d: want an error", port)
+		}
+	}
+	for flag, want := range map[string]string{"": "", "me": "me", "users": "juliahub", "password": "password", "public": "none"} {
+		got, err := validateExposeOptions(jobSubmitOptions{Port: 8000, Access: flag})
+		if err != nil || got != want {
+			t.Errorf("--access=%s: %q, %v; want %q", flag, got, err, want)
+		}
+	}
+	for desc, opts := range map[string]jobSubmitOptions{
+		"access without port": {Access: "me"},
+		"prefix without port": {DNSPrefix: "myapp"},
+		"bad access":          {Port: 8000, Access: "juliahub"},
+		"short prefix":        {Port: 8000, DNSPrefix: "ab"},
+		"digit first":         {Port: 8000, DNSPrefix: "1app"},
+		"trailing hyphen":     {Port: 8000, DNSPrefix: "app-"},
+		"idn":                 {Port: 8000, DNSPrefix: "xn--app"},
+		"dot":                 {Port: 8000, DNSPrefix: "my.app"},
+		"long prefix":         {Port: 8000, DNSPrefix: "a" + strings.Repeat("b", 60)},
+	} {
+		if _, err := validateExposeOptions(opts); err == nil {
+			t.Errorf("%s: want an error", desc)
+		}
+	}
+	if _, err := validateExposeOptions(jobSubmitOptions{Port: 8000, DNSPrefix: "My-App2"}); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestPrepareJobSubmissionExposed(t *testing.T) {
+	env := func(vals map[string]string) func(string) (string, bool) {
+		return func(k string) (string, bool) { v, ok := vals[k]; return v, ok }
+	}
+	opts := jobSubmitOptions{Expr: "1", NoProject: true, Port: 8000, Access: "password", DNSPrefix: "demo"}
+	sub, err := prepareJobSubmission(opts, nil, env(map[string]string{jobPasswordEnv: "correct horse"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sub.Port != 8000 || sub.Access != "password" || sub.Password != "correct horse" || sub.DNSPrefix != "demo" {
+		t.Errorf("unexpected submission: %+v", sub)
+	}
+	for desc, vals := range map[string]map[string]string{
+		"no password":    {},
+		"short password": {jobPasswordEnv: "short"},
+	} {
+		if _, err := prepareJobSubmission(opts, nil, env(vals)); err == nil || !strings.Contains(err.Error(), jobPasswordEnv) {
+			t.Errorf("%s: err = %v", desc, err)
+		}
+	}
+
+	body, contentType, err := buildSubmitForm(JobSubmission{Product: "standard-interactive", Node: "m6", Code: []byte("1"), Port: 8000, Access: "password", Password: "correct horse", DNSPrefix: "demo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/", body)
+	req.Header.Set("Content-Type", contentType)
+	if err := req.ParseMultipartForm(1 << 20); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]string{"product_name": {"standard-interactive"}, "node": {"m6"}, "interactive_port": {"8000"},
+		"interactive_authentication": {"password"}, "interactive_password": {"correct horse"}, "interactive_dns_prefix": {"demo"}}
+	if !reflect.DeepEqual(req.MultipartForm.Value, want) {
+		t.Errorf("form = %v, want %v", req.MultipartForm.Value, want)
+	}
+}

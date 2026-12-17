@@ -217,6 +217,21 @@ type JobProduct struct {
 	Name        string     `json:"product_name"`
 	DisplayName string     `json:"display_name"`
 	Images      []JobImage `json:"images"`
+	// ComputeType is e.g. "batch" or "distributed-interactive", InputType
+	// "userinput" for products that run the user's code.
+	ComputeType string             `json:"compute_type_name,omitempty"`
+	InputType   string             `json:"input_type_name,omitempty"`
+	Features    jobProductFeatures `json:"configurable_features"`
+}
+
+// jobProductFeatures are the job options a product lets the submitter set.
+// The server silently ignores an option the product does not make
+// configurable (an interactive_port sent to a batch product, say).
+type jobProductFeatures struct {
+	Port           bool `json:"port"`
+	Authentication bool `json:"authentication"`
+	Password       bool `json:"password"`
+	CustomDNS      bool `json:"custom_dns"`
 }
 
 func fetchJobProducts(client *http.Client, baseURL, idToken string) ([]JobProduct, error) {
@@ -243,6 +258,59 @@ func findJobProduct(products []JobProduct, name string) (JobProduct, error) {
 	}
 	sort.Strings(names)
 	return JobProduct{}, fmt.Errorf("product %q is not available to you (available: %s)", name, strings.Join(names, ", "))
+}
+
+// sameJobImages reports whether two products offer the same images: a batch
+// product and its interactive twin share an image group.
+func sameJobImages(a, b []JobImage) bool {
+	set := func(imgs []JobImage) map[JobImage]bool {
+		m := make(map[JobImage]bool, len(imgs))
+		for _, img := range imgs {
+			m[JobImage{Key: img.Key, Tag: img.Tag, Type: img.Type}] = true
+		}
+		return m
+	}
+	sa, sb := set(a), set(b)
+	if len(sa) != len(sb) || len(sa) == 0 {
+		return false
+	}
+	for k := range sa {
+		if !sb[k] {
+			return false
+		}
+	}
+	return true
+}
+
+// exposedPortProduct returns the product a job of product name that exposes a
+// port is submitted under: name itself when it lets the port be set, else the
+// interactive product that runs the user's code with the same images (as
+// standard-interactive is for standard-batch).
+func exposedPortProduct(products []JobProduct, name string) (JobProduct, error) {
+	p, err := findJobProduct(products, name)
+	if err != nil {
+		return JobProduct{}, err
+	}
+	if p.Features.Port {
+		return p, nil
+	}
+	var twins []JobProduct
+	for _, q := range products {
+		if q.Features.Port && q.ComputeType == "distributed-interactive" && q.InputType == "userinput" && sameJobImages(p.Images, q.Images) {
+			twins = append(twins, q)
+		}
+	}
+	switch len(twins) {
+	case 1:
+		return twins[0], nil
+	case 0:
+		return JobProduct{}, fmt.Errorf("product %q cannot expose a port, and no interactive product with its images is available to you", name)
+	}
+	names := make([]string, len(twins))
+	for i, q := range twins {
+		names[i] = q.Name
+	}
+	return JobProduct{}, fmt.Errorf("several interactive products match %q (%s); choose one with --product", name, strings.Join(names, ", "))
 }
 
 // imageRef is how --image names an image: KEY, or KEY:TAG for a non-default one.
@@ -913,6 +981,10 @@ type JobSubmission struct {
 	Code         []byte
 	Environment  *jobEnvFiles         // nil: the image's default environment
 	Appbundle    *appbundleUploadInfo // an uploaded bundle, or nil
+	Port         int                  // interactive_port; 0: no port exposed
+	Access       string               // interactive_authentication; empty: the server's default (me)
+	Password     string               // interactive_password, with Access "password"
+	DNSPrefix    string               // interactive_dns_prefix; empty: a generated one
 }
 
 // buildSubmitForm encodes a submission as the multipart/form-data body
@@ -954,6 +1026,12 @@ func buildSubmitForm(sub JobSubmission) (*bytes.Buffer, string, error) {
 	}
 	field("image_name", sub.Image)
 	field("image_tag", sub.ImageTag)
+	if sub.Port > 0 {
+		field("interactive_port", strconv.Itoa(sub.Port))
+	}
+	field("interactive_authentication", sub.Access)
+	field("interactive_password", sub.Password)
+	field("interactive_dns_prefix", sub.DNSPrefix)
 	field("alias", sub.Alias)
 	if len(sub.Env) > 0 {
 		envJSON, err := json.Marshal(sub.Env)
@@ -1043,6 +1121,9 @@ type jobSubmitOptions struct {
 	MinWorkers    int
 	MinWorkersSet bool
 	Image         string
+	Port          int    // port to expose over HTTPS; 0 for none
+	Access        string // who may reach the port: me, users, password, public
+	DNSPrefix     string
 	Alias         string
 	Env           []string
 	TimeLimit     string
@@ -1133,6 +1214,10 @@ func prepareJobSubmission(opts jobSubmitOptions, stdin io.Reader, lookupEnv func
 	case opts.Results != "" && strings.TrimSpace(opts.Results) == "":
 		return JobSubmission{}, errors.New("--results must not be blank")
 	}
+	access, err := validateExposeOptions(opts)
+	if err != nil {
+		return JobSubmission{}, err
+	}
 	if opts.Bundle != "" {
 		info, err := os.Stat(opts.Bundle)
 		if err != nil {
@@ -1165,6 +1250,19 @@ func prepareJobSubmission(opts jobSubmitOptions, stdin io.Reader, lookupEnv func
 		Env:          env,
 		TimeLimit:    limit,
 		Code:         code,
+		Port:         opts.Port,
+		Access:       access,
+		DNSPrefix:    opts.DNSPrefix,
+	}
+	if access == "password" {
+		pw, ok := lookupEnv(jobPasswordEnv)
+		if !ok || pw == "" {
+			return JobSubmission{}, fmt.Errorf("--access=password takes the password from $%s, which is not set", jobPasswordEnv)
+		}
+		if n := len(pw); n < 8 || n > 32 {
+			return JobSubmission{}, fmt.Errorf("the password in $%s must be 8 to 32 characters long", jobPasswordEnv)
+		}
+		sub.Password = pw
 	}
 	if sub.Product == "" {
 		sub.Product = defaultJobProduct
@@ -1218,6 +1316,87 @@ func prepareJobSubmission(opts jobSubmitOptions, stdin io.Reader, lookupEnv func
 		}
 	}
 	return sub, nil
+}
+
+// jobPasswordEnv holds the password of an --access=password job, so it is
+// not on the command line.
+const jobPasswordEnv = "JULIAHUB_JOB_PASSWORD"
+
+// jobAccessModes maps --access to the server's interactive_authentication.
+var jobAccessModes = map[string]string{
+	"me":       "me",       // the submitter only, logged in
+	"users":    "juliahub", // any logged-in user of the JuliaHub instance
+	"password": "password", // anyone with the shared password
+	"public":   "none",     // anyone, without authentication
+}
+
+// isValidExposedPort reports whether a job may expose port: the server
+// reserves 9009 and 23400-23499, and allows nothing above 32767.
+func isValidExposedPort(port int) bool {
+	return (port >= 1025 && port <= 9008) || (port >= 9010 && port <= 23399) || (port >= 23500 && port <= 32767)
+}
+
+// validDNSPrefix checks a --dns-prefix as the server does: 3 to 60 letters,
+// digits and hyphens, starting with a letter, not ending with a hyphen, and
+// not an IDN ("xn--") label.
+func validDNSPrefix(prefix string) error {
+	bad := func(why string) error { return fmt.Errorf("invalid --dns-prefix %q: %s", prefix, why) }
+	switch {
+	case len(prefix) < 3 || len(prefix) > 60:
+		return bad("it must be 3 to 60 characters long")
+	case !(prefix[0] >= 'a' && prefix[0] <= 'z' || prefix[0] >= 'A' && prefix[0] <= 'Z'):
+		return bad("it must start with a letter")
+	case strings.HasSuffix(prefix, "-"):
+		return bad("it must not end with a hyphen")
+	case strings.HasPrefix(strings.ToLower(prefix), "xn--"):
+		return bad("it must not start with xn--")
+	}
+	for _, c := range prefix {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-') {
+			return bad("only letters, digits and hyphens are allowed")
+		}
+	}
+	return nil
+}
+
+// validateExposeOptions checks --port, --access and --dns-prefix and returns
+// the server's name for the --access mode ("" when not given).
+func validateExposeOptions(opts jobSubmitOptions) (string, error) {
+	if opts.Port == 0 {
+		if opts.Access != "" || opts.DNSPrefix != "" {
+			return "", errors.New("--access and --dns-prefix apply only with --port")
+		}
+		return "", nil
+	}
+	if !isValidExposedPort(opts.Port) {
+		return "", fmt.Errorf("--port %d is not allowed: use a port in 1025-9008, 9010-23399 or 23500-32767", opts.Port)
+	}
+	if opts.DNSPrefix != "" {
+		if err := validDNSPrefix(opts.DNSPrefix); err != nil {
+			return "", err
+		}
+	}
+	if opts.Access == "" {
+		return "", nil
+	}
+	access, ok := jobAccessModes[opts.Access]
+	if !ok {
+		return "", fmt.Errorf("invalid --access %q: use me, users, password or public", opts.Access)
+	}
+	return access, nil
+}
+
+// checkExposeFeatures refuses options the product would silently ignore.
+func checkExposeFeatures(p JobProduct, sub JobSubmission) error {
+	switch {
+	case sub.Access != "" && !p.Features.Authentication:
+		return fmt.Errorf("product %q does not let you choose who can reach the port (--access)", p.Name)
+	case sub.Password != "" && !p.Features.Password:
+		return fmt.Errorf("product %q does not support password access", p.Name)
+	case sub.DNSPrefix != "" && !p.Features.CustomDNS:
+		return fmt.Errorf("product %q does not support --dns-prefix", p.Name)
+	}
+	return nil
 }
 
 // describeJobEnvironment is the stderr note naming the environment files sent.
@@ -1304,11 +1483,26 @@ func runJobSubmit(server string, opts jobSubmitOptions) error {
 
 	var version juliaVersion
 	versionKnown := false
-	if sub.Image != "" {
-		products, err := fetchJobProducts(c.client, c.baseURL, tok)
-		if err != nil {
-			return fmt.Errorf("failed to list images: %w", err)
+	var products []JobProduct
+	if sub.Port > 0 || sub.Image != "" {
+		if products, err = fetchJobProducts(c.client, c.baseURL, tok); err != nil {
+			return fmt.Errorf("failed to list products: %w", err)
 		}
+	}
+	if sub.Port > 0 {
+		product, err := exposedPortProduct(products, sub.Product)
+		if err != nil {
+			return err
+		}
+		if err := checkExposeFeatures(product, sub); err != nil {
+			return err
+		}
+		if product.Name != sub.Product {
+			fmt.Fprintf(os.Stderr, "Product: %s (%s can expose a port; %s cannot)\n", product.Name, product.Name, sub.Product)
+			sub.Product = product.Name
+		}
+	}
+	if sub.Image != "" {
 		product, err := findJobProduct(products, sub.Product)
 		if err != nil {
 			return err
@@ -1363,17 +1557,53 @@ func runJobSubmit(server string, opts jobSubmitOptions) error {
 		return err
 	}
 
+	// The app's address is reserved at submission; it serves once the job runs.
+	appURL := ""
+	if sub.Port > 0 {
+		appURL = fetchJobAppURL(c, jobName)
+	}
+
 	if !opts.Wait && !opts.Follow {
 		if opts.JSON {
-			return writeJSON(os.Stdout, map[string]string{"job_name": jobName})
+			doc := map[string]string{"job_name": jobName}
+			if appURL != "" {
+				doc["url"] = appURL
+			}
+			return writeJSON(os.Stdout, doc)
 		}
 		fmt.Printf("Submitted %s\n", bold(jobName))
+		if appURL != "" {
+			fmt.Printf("  %s%s\n", dim(pad("URL", 8)), appURL)
+		}
 		fmt.Printf("  %s%s\n", dim(pad("Status", 8)), "jh job status "+jobName)
 		fmt.Printf("  %s%s\n", dim(pad("Logs", 8)), "jh job logs -f "+jobName)
+		if sub.Port > 0 {
+			fmt.Printf("  %s%s\n", dim(pad("Stop", 8)), "jh job kill "+jobName)
+		}
 		return nil
 	}
 	fmt.Fprintf(os.Stderr, "Submitted %s\n", jobName)
+	if appURL != "" {
+		fmt.Fprintf(os.Stderr, "URL: %s\n", appURL)
+	}
 	return watchJob(server, jobName, opts.Follow, opts.JSON, opts.Timestamps)
+}
+
+// fetchJobAppURL returns the address a job exposing a port is served at, or
+// "" (with a note on stderr) when it cannot be had.
+func fetchJobAppURL(c *jobClient, jobName string) string {
+	tok, err := c.token()
+	if err == nil {
+		var info *JobInfo
+		if info, _, err = fetchJobInfo(c.client, c.baseURL, tok, jobName); err == nil {
+			if info.ProxyLink != "" {
+				return info.ProxyLink
+			}
+			err = errors.New("the job has no address yet")
+		}
+	}
+	fmt.Fprintf(os.Stderr, "note: cannot get the job's URL (%v); 'jh job status %s' shows it as Link\n", err, jobName)
+	return ""
 }
 
 func showJobNodes(server string, asJSON bool) error {

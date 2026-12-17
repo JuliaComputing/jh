@@ -160,7 +160,7 @@ go build -o jh .
 
 ### Jobs (`jh job`)
 
-- `jh job submit [script.jl | -]` - Run a script, `-e` code or a `--command` shell command as a batch job; `--bundle DIR` uploads a directory to run in, `--results PATH` uploads a file or directory as the result, `--node` or `--cpu`/`--memory` pick the machine, `--image` the Julia version, `--wait`/`--follow` wait for it (`--json` for scripts)
+- `jh job submit [script.jl | -]` - Run a script, `-e` code or a `--command` shell command as a batch job; `--bundle DIR` uploads a directory to run in, `--results PATH` uploads a file or directory as the result, `--node` or `--cpu`/`--memory` pick the machine, `--image` the Julia version, `--wait`/`--follow` wait for it (`--json` for scripts); `--port N` serves the job's web app or API at its own https:// address (`--access me|users|password|public`, `--dns-prefix`)
 - `jh job list` - List your recent jobs (`--limit`, `--json`)
 - `jh job status <job-name>` - Show a job's status, resources, timing and events (`--json` prints the server's document)
 - `jh job wait <job-name>` - Wait for a job to finish; exits 1 unless it completed
@@ -413,6 +413,12 @@ jh job submit --image "Julia 1.10" train.jl
 # (uploaded as output.tar.gz, even when the command fails)
 jh job submit --bundle ./run1 --command './run.sh' --results output --wait
 jh job result download <job-name> output.tar.gz
+
+# Serve a web app or API: the job listens on 0.0.0.0:8000 and is reachable at the printed URL
+# (only by you by default; --access users|password|public widens that, and the password
+# for --access password is read from $JULIAHUB_JOB_PASSWORD). It runs until stopped.
+jh job submit --bundle ./app --port 8000 --time-limit unlimited app.jl
+jh job kill <job-name>
 
 # Scripted use
 job=$(jh job submit --json script.jl | jq -r .job_name)
