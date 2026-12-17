@@ -63,87 +63,62 @@ func readConfigFileServer() (string, error) {
 	return "juliahub.com", nil // default if no server line found
 }
 
+// writeConfigFile atomically replaces ~/.juliahub, so a concurrent reader
+// never sees it without a server.
 func writeConfigFile(server string) error {
-	configPath := getConfigFilePath()
-	file, err := os.Create(configPath)
-	if err != nil {
-		return err
-	}
-	defer file.Close()
+	return writeFileAtomic(getConfigFilePath(), "server="+server+"\n")
+}
 
-	_, err = fmt.Fprintf(file, "server=%s\n", server)
-	if err != nil {
-		return err
-	}
+// writeFileAtomic replaces path with content (0600) via a temporary file.
+func writeFileAtomic(path, content string) error {
+	_, err := replaceFileIf(path, content, nil)
+	return err
+}
 
-	return os.Chmod(configPath, 0600)
+// replaceFileIf is writeFileAtomic, done only if path still holds *old right
+// before the rename (when old is not nil). It reports whether it wrote.
+func replaceFileIf(path, content string, old *string) (bool, error) {
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp.*")
+	if err != nil {
+		return false, err
+	}
+	defer os.Remove(f.Name())
+	if _, err := f.WriteString(content); err != nil {
+		f.Close()
+		return false, err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return false, err
+	}
+	if err := f.Close(); err != nil {
+		return false, err
+	}
+	if old != nil {
+		if cur, err := os.ReadFile(path); err != nil || string(cur) != *old {
+			return false, nil
+		}
+	}
+	return true, os.Rename(f.Name(), path)
 }
 
 func writeTokenToConfig(server string, token TokenResponse) error {
-	configPath := getConfigFilePath()
-	file, err := os.Create(configPath)
+	if err := keepLegacyLogin(server); err != nil {
+		// The new login matters more than an older jh's login for another
+		// server, which is lost when ~/.juliahub is rewritten below.
+		fmt.Fprintf(os.Stderr, "Warning: %v; log in to that server again when you next need it.\n", err)
+	}
+	path, err := juliaAuthFilePath(server)
 	if err != nil {
 		return err
 	}
-	defer file.Close()
-
-	_, err = fmt.Fprintf(file, "server=%s\n", server)
-	if err != nil {
-		return err
+	if err := writeAuthFileAt(path, server, storedFromTokenResponse(server, token), true); err != nil {
+		return fmt.Errorf("could not save the login to %s: %w", path, err)
 	}
-
-	if token.AccessToken != "" {
-		_, err = fmt.Fprintf(file, "access_token=%s\n", token.AccessToken)
-		if err != nil {
-			return err
-		}
+	if !usesDefaultDepot() {
+		fmt.Fprintf(os.Stderr, "Warning: JULIA_DEPOT_PATH is set, so the login is stored in %s, not ~/.julia; jh and Julia only find it while JULIA_DEPOT_PATH starts with that depot.\n", path)
 	}
-
-	if token.TokenType != "" {
-		_, err = fmt.Fprintf(file, "token_type=%s\n", token.TokenType)
-		if err != nil {
-			return err
-		}
-	}
-
-	if token.RefreshToken != "" {
-		_, err = fmt.Fprintf(file, "refresh_token=%s\n", token.RefreshToken)
-		if err != nil {
-			return err
-		}
-	}
-
-	if token.ExpiresIn != 0 {
-		_, err = fmt.Fprintf(file, "expires_in=%d\n", token.ExpiresIn)
-		if err != nil {
-			return err
-		}
-	}
-
-	if token.IDToken != "" {
-		_, err = fmt.Fprintf(file, "id_token=%s\n", token.IDToken)
-		if err != nil {
-			return err
-		}
-
-		// Extract name and email from ID token
-		if claims, err := decodeJWT(token.IDToken); err == nil {
-			if claims.Name != "" {
-				_, err = fmt.Fprintf(file, "name=%s\n", claims.Name)
-				if err != nil {
-					return err
-				}
-			}
-			if claims.Email != "" {
-				_, err = fmt.Fprintf(file, "email=%s\n", claims.Email)
-				if err != nil {
-					return err
-				}
-			}
-		}
-	}
-
-	return os.Chmod(configPath, 0600)
+	return writeConfigFile(server)
 }
 
 func getServerFromFlagOrConfig(cmd *cobra.Command) (string, error) {
@@ -211,7 +186,10 @@ var authCmd = &cobra.Command{
 	Long: `Manage authentication with JuliaHub.
 
 Authentication uses OAuth2 device flow to securely authenticate with JuliaHub.
-Tokens are stored in ~/.juliahub and automatically refreshed when needed.
+The login for a server is stored where Julia's Pkg keeps it,
+<depot>/servers/<server>/auth.toml (the depot is the first entry of
+JULIA_DEPOT_PATH, else ~/.julia), and refreshed automatically when needed.
+~/.juliahub records which server jh uses.
 
 NON-INTERACTIVE USE (CI)
 
@@ -229,9 +207,11 @@ JULIA_PKG_SERVER):
 
   JULIAHUB_SERVER       e.g. juliahub.example.com (JULIAHUB_HOST also works)
 
-A token in the environment takes precedence over ~/.juliahub, which is then
-neither read nor written. Alternatively, store a long-term token in
-~/.juliahub with 'jh auth login --with-token'. Long-term tokens are not
+A token in the environment takes precedence over the stored login, which is
+then not read and never replaced. It is only used by jh itself: it is never
+written anywhere, so 'jh run' does not pass it to Julia (Julia uses the stored
+login in auth.toml, if there is one). Alternatively, store a long-term
+token as the login with 'jh auth login --with-token'. Long-term tokens are not
 refreshed: when one expires, jh reports it and a new one is needed.`,
 }
 
@@ -285,15 +265,11 @@ This command will:
 
 		// Save token and server to config file
 		if err := writeTokenToConfig(server, *token); err != nil {
-			fmt.Printf("Warning: Failed to save auth config: %v\n", err)
+			fmt.Fprintf(os.Stderr, "Login failed: %v\n", err)
+			os.Exit(1)
 		}
 
 		fmt.Println("Successfully authenticated!")
-
-		// Setup Julia credentials after successful authentication
-		if err := setupJuliaCredentials(); err != nil {
-			fmt.Printf("Warning: Failed to setup Julia credentials: %v\n", err)
-		}
 	},
 }
 
@@ -304,47 +280,74 @@ var authRefreshCmd = &cobra.Command{
 
 This command manually refreshes your authentication token. Tokens are
 automatically refreshed when needed, but you can use this command to
-refresh them proactively.`,
-	Example: "  jh auth refresh",
-	Run: func(cmd *cobra.Command, args []string) {
-		// Read the current stored token
-		storedToken, err := readStoredToken()
-		if err != nil {
-			fmt.Printf("Failed to read stored token: %v\n", err)
-			os.Exit(1)
-		}
+refresh them proactively.
 
-		if storedToken.Source != "" {
-			fmt.Printf("The token from %s is a long-term token and cannot be refreshed\n", storedToken.Source)
-			os.Exit(1)
-		}
-		if storedToken.RefreshToken == "" {
-			fmt.Println("No refresh token found in configuration (a token stored with 'jh auth login --with-token' cannot be refreshed)")
+By default the login for the configured server is refreshed; with --server,
+the login for that server (from its auth.toml), without changing the
+configured server.`,
+	Example: "  jh auth refresh\n  jh auth refresh -s custom-server.com",
+	Run: func(cmd *cobra.Command, args []string) {
+		server, _ := cmd.Flags().GetString("server")
+		storedToken, err := tokenToRefresh(server, cmd.Flags().Changed("server"))
+		if err != nil {
+			fmt.Printf("Cannot refresh: %v\n", err)
 			os.Exit(1)
 		}
 
 		fmt.Printf("Refreshing token for server: %s\n", storedToken.Server)
 
-		// Refresh the token
+		if err := checkLoginSavable(storedToken); err != nil {
+			fmt.Printf("Cannot refresh: %v\n", err)
+			os.Exit(1)
+		}
 		refreshedToken, err := refreshToken(storedToken)
 		if err != nil {
 			fmt.Printf("Failed to refresh token: %v\n", err)
 			os.Exit(1)
 		}
-
-		// Save the refreshed token
-		if err := writeTokenToConfig(storedToken.Server, *refreshedToken); err != nil {
+		refreshedToken.keepOrigin(storedToken)
+		if err := saveLogin(refreshedToken); err != nil {
 			fmt.Printf("Failed to save refreshed token: %v\n", err)
 			os.Exit(1)
 		}
 
 		fmt.Println("Token refreshed successfully!")
-
-		// Setup Julia credentials after successful refresh
-		if err := setupJuliaCredentials(); err != nil {
-			fmt.Printf("Warning: Failed to setup Julia credentials: %v\n", err)
-		}
 	},
+}
+
+// tokenToRefresh returns the login 'jh auth refresh' refreshes: with
+// serverSet (the --server flag was given), the one for server, else the one
+// for the configured server.
+func tokenToRefresh(server string, serverSet bool) (*StoredToken, error) {
+	if t, ok, err := storedTokenFromEnv(); ok {
+		if err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("the token from %s is a long-term token and cannot be refreshed", t.Source)
+	}
+	var stored *StoredToken
+	var err error
+	if serverSet {
+		if strings.TrimSpace(server) == "" {
+			return nil, errors.New("--server is empty")
+		}
+		server = normalizeServer(server)
+		if configured, cerr := readConfigFile(); cerr == nil && strings.EqualFold(configured, server) {
+			// Reads the login as it was saved (and migrates one from an older jh).
+			stored, err = readStoredTokenFile()
+		} else {
+			stored, err = readServerToken(server)
+		}
+	} else {
+		stored, err = readStoredTokenFile()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to read stored token: %w", err)
+	}
+	if stored.RefreshToken == "" {
+		return nil, errNotRefreshable
+	}
+	return stored, nil
 }
 
 var authStatusCmd = &cobra.Command{
@@ -2436,6 +2439,9 @@ This command:
 1. Ensures you have valid JuliaHub authentication
 2. Creates/updates Julia authentication files (~/.julia/servers/<server>/auth.toml)
 
+A token from JULIAHUB_TOKEN or JULIAHUB_TOKEN_FILE is not passed to Julia: it
+is only for jh itself, and jh prints a warning.
+
 Credentials are automatically setup when:
 - Running 'jh auth login'
 - Running 'jh auth refresh'
@@ -2448,6 +2454,10 @@ This command is useful for explicitly updating credentials without starting Juli
 		if err := setupJuliaCredentials(); err != nil {
 			fmt.Printf("Failed to setup Julia credentials: %v\n", err)
 			os.Exit(1)
+		}
+		if _, source, _ := tokenFromEnv(); source != "" {
+			fmt.Printf("No Julia credentials were set up: the token from %s is used only by jh\n", source)
+			return
 		}
 		fmt.Println("Julia credentials setup complete")
 	},
@@ -3098,6 +3108,7 @@ The update process will replace the current installation with the latest version
 
 func init() {
 	authLoginCmd.Flags().StringP("server", "s", "juliahub.com", "JuliaHub server")
+	authRefreshCmd.Flags().StringP("server", "s", "juliahub.com", "JuliaHub server")
 	jobSubmitCmd.Flags().StringP("server", "s", "juliahub.com", "JuliaHub server")
 	jobSubmitCmd.Flags().StringP("eval", "e", "", "Julia code to run instead of a script")
 	jobSubmitCmd.Flags().String("command", "", "Shell command to run (with sh -c) instead of Julia code")
