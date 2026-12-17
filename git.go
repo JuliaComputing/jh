@@ -334,7 +334,8 @@ func gitCredentialGet() error {
 
 		// Save token and server to config file
 		if err := writeTokenToConfig(normalizedServer, *token); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: Failed to save auth config: %v\n", err)
+			// Git can still use the token: only warn.
+			fmt.Fprintf(os.Stderr, "Warning: %v\n", err)
 		}
 
 		fmt.Fprintf(os.Stderr, "Successfully authenticated to %s!\n", requestedServer)

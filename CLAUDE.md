@@ -33,7 +33,8 @@ The application follows a command-line interface pattern using the Cobra library
 - **git.go**: Git integration (clone, push, fetch, pull) with JuliaHub authentication
 - **julia.go**: Julia installation and management
 - **run.go**: Julia execution with JuliaHub configuration
-- **Configuration**: Uses `~/.juliahub` file for server and token storage
+- **authfile.go**: Logins live in the Julia depot, `<depot>/servers/<server>/auth.toml` (`juliaAuthFilePath`, directory name as Pkg's `get_server_dir`), shared with Pkg; `readServerToken` / `parseAuthTOML` read it, `createJuliaAuthFile` (run.go) writes it. `readLegacyLogin` / `migrateLegacyLogin` move a token-bearing `~/.juliahub` from older jh versions into `auth.toml` on first read, only when the depot is `~/.julia` (`usesDefaultDepot`), replacing an existing `auth.toml` only when the legacy login is better (`storeLegacyLogin`, `betterLogin`: usable over unusable or unparsable, refreshable over not (an older jh's `jh run` copied `JULIAHUB_TOKEN` into auth.toml without a refresh token), else the later `exp`, whose refresh token is the one not rotated away); an `auth.toml` that exists but can't be read is an error, so `~/.juliahub` stays as is and its login is used; `~/.juliahub` is cut down to `server=` only if it still holds what was read (`replaceFileIf`, `StoredToken.legacyConfig`). `readServerToken` retries briefly on a missing or unparsable file (Pkg replaces auth.toml by delete-then-move); a read failure is not `noValidTokenError`. Before refreshing, `checkLoginSavable` checks the destination directory is writable. Otherwise an existing `auth.toml` is never overwritten (`createJuliaAuthFileIfMissing`, race-free via `os.Link`, or `O_EXCL` without hard links); `servers/<server>` is kept 0700 because Pkg rewrites auth.toml with default-umask permissions. `writeTokenToConfig` first moves a legacy login for another server into `~/.julia` (`keepLegacyLogin`, best-effort: a failure is a warning, the new login is still saved); `~/.juliahub` is replaced atomically (`writeFileAtomic`). `getJuliaDepotPath` expands a leading `~` as Julia does and is the login from then on. A login not moved (other depot, or the move failed) and without an `auth.toml` has `StoredToken.legacy`: `saveLogin` writes its refreshes back to `~/.juliahub` and `setupJuliaCredentials` gives Julia a copy, which is then used. `renewToken` refreshes the Pkg way: `GET refresh_url` with `Authorization: Bearer <refresh_token>` (https only), answer is a new auth.toml; logins jh writes use JuliaHub's `deviceRenewURL` (`/auth/renew/token.toml/device/`); when that endpoint is missing (404/405/501, or 400/401/403 at the default `deviceRenewURL`, as older servers' auth middleware answers) or answers with something other than an auth.toml, or, for jh's own `deviceRenewURL` only, fails (5xx or no answer: JuliaHub answers a refused token with a 500; a dex refusal then returns the retryable renew error), `refreshToken` falls back to dex `/dex/token` (`refreshAtDex`), keeping the renew `refresh_url` so Pkg can still use it; after any refresh failure `validToken` re-reads the login once in case Pkg or another jh rotated it
+- **Configuration**: `~/.juliahub` holds only `server=` (the active server); `readStoredTokenFile` reads that server's `auth.toml`
 
 ### Key Components
 
@@ -41,7 +42,7 @@ The application follows a command-line interface pattern using the Cobra library
    - Implements OAuth2 device flow for JuliaHub authentication
    - JWT token parsing and validation with automatic refresh
    - Supports multiple server environments (juliahub.com, custom servers)
-   - Stores tokens securely in `~/.juliahub` with 0600 permissions
+   - Stores the login in the server's `auth.toml` (0600, atomic writes) and the active server in `~/.juliahub`
 
 2. **API Integration**:
    - **REST API**: Used for dataset operations (`/api/v1/datasets`, `/datasets/{uuid}/url/{version}`), registry operations (`/api/v1/registry/registries/descriptions`, `/api/v1/registry/config/registry/{name}`, `/api/v1/registry/config/registrator/{name}`), package search/info primary path (`/api/v1/ui/packages/info`), token management (`/app/token/activelist`), user management (`/app/config/features/manage`), admin group management (`/app/config/groups`), registry credential management (old API tried first, new API fallback), landing page management (`/api/v1/ui/layout/homepage` GET/POST — the landing page is the `greeter` widget of the homepage layout array; the CLI rewrites only that widget and POSTs the whole layout back), and vulnerability scanning (`/api/v1/ui/vulnerabilities/packages/{name}`)
@@ -50,7 +51,7 @@ The application follows a command-line interface pattern using the Cobra library
    - **Authentication**: Uses ID tokens (`token.IDToken`) for API calls
 
 3. **Command Structure**:
-   - `jh auth`: Authentication commands (login, refresh, status, env); `login --with-token` stores a long-term token from stdin; `JULIAHUB_TOKEN`/`JULIAHUB_TOKEN_FILE` (+ `JULIAHUB_SERVER`/`JULIAHUB_HOST`) authenticate from the environment
+   - `jh auth`: Authentication commands (login, refresh, status, env); `refresh -s SERVER` (`tokenToRefresh`) refuses when the stored login is for another server, so a refresh token is never sent to another server's dex; `login --with-token` stores a long-term token from stdin; `JULIAHUB_TOKEN`/`JULIAHUB_TOKEN_FILE` (+ `JULIAHUB_SERVER`/`JULIAHUB_HOST`) authenticate from the environment
    - `jh job submit`: Run a script / `-e` code / `--command` as a batch job (`--bundle`, `--results`, `--node` or `--cpu`/`--memory`, `--port`/`--access`/`--dns-prefix` to expose an app, `--wait`, `--follow`, `--json` → `{"job_name", "url"?}`)
    - `jh job list|status|wait|logs|kill|nodes|images`: Job management (see `jobstatus.go` / `jobsubmit.go`)
    - `jh job usage`: Compute usage against per-user limits (`--json`)
@@ -368,7 +369,8 @@ The application uses OAuth2 device flow:
 1. Request device code from `/dex/device/code` (`requestDeviceCodeWithRetry`: no answer, or a 5xx without an OAuth error body, wraps `errDeviceCodeUnavailable` and is retried after `deviceCodeRetryDelays` (2/4/8/16 s, ~30 s total, enough for a single-replica dex pod to be rescheduled), each retry noted on stderr; OAuth errors and other 4xx fail at once)
 2. Present verification URL to user
 3. Poll `/dex/token` endpoint until authorization complete (`pollDeviceToken`, RFC 8628 §3.5: the server's `interval` (default 5 s) between polls, +5 s on `slow_down`, stop on `access_denied` / `expired_token` / after `expires_in` (15 min when the server sends none); a poll with no answer or a 5xx without a JSON body doubles the interval, capped at 1 min, and is retried). `requestDeviceCode` checks the device-code answer; the approval prompt goes to stderr because `jh git-credential get` can run the flow and git reads its stdout
-4. Store tokens in configuration file with JWT claims extraction
+4. Store the login in `<depot>/servers/<server>/auth.toml` and the server in `~/.juliahub` (`writeTokenToConfig`); warns on stderr when the depot is not `~/.julia` (`usesDefaultDepot`)
+5. Refresh (`refreshToken`): at the login's `refresh_url` (`renewToken`), or, with none or a dex `refresh_url` from older jh versions, a `refresh_token` POST to `/dex/token`; the result is written back to `auth.toml`. `jh auth refresh -s X` refreshes X's login without changing the active server
 
 ## API Patterns
 
@@ -639,16 +641,17 @@ The Julia credentials system consists of three main functions:
    - Creates `{depot}/servers/<server>/auth.toml` with TOML-formatted credentials
    - Uses atomic writes: writes to temporary file, syncs, then renames
    - Includes all necessary fields: tokens, expiration, refresh URL, user info
-   - Called by `setupJuliaCredentials()` and `updateJuliaCredentialsIfNeeded()`
+   - `refresh_url` is the token's `RefreshURL`, else `deviceRenewURL(server)`; strings are TOML-quoted (`tomlString`)
+   - `refresh_token`/`refresh_url` are left out without a refresh token, and `expires_in` when it is 0: Pkg refreshes whenever both are present and takes the earlier of `expires_at` and mtime + `expires_in`, so either would make Pkg refresh with an empty bearer (`authFileContent`)
+   - Called by login, refresh (`validToken`, `jh auth refresh`) and `setupJuliaCredentials()`
 
 2. **`setupJuliaCredentials()`**:
    - Public function called by:
      - `jh run` command (before starting Julia)
      - `jh run setup` command
      - `jh auth login` command (after successful login)
-     - `jh auth refresh` command (after successful refresh)
    - Ensures valid token via `ensureValidToken()`
-   - Creates/updates Julia auth file
+   - Never writes a token from the environment (warns that Julia does not get it); a stored login is already there (rewriting it could undo a concurrent Pkg refresh)
    - Returns error if authentication fails
 
 3. **`runJulia(args)`**:
@@ -659,15 +662,7 @@ The Julia credentials system consists of three main functions:
 
 ### Automatic Credential Updates (`auth.go`)
 
-The `updateJuliaCredentialsIfNeeded(server, token)` function:
-- Called automatically by `ensureValidToken()` after token refresh
-- Determines depot path from `JULIA_DEPOT_PATH` (same logic as `createJuliaAuthFile`)
-- Checks if `{depot}/servers/<server>/auth.toml` exists
-- If exists, updates it with refreshed token
-- If not exists, does nothing (user hasn't used Julia integration yet)
-- Errors are silently ignored to avoid breaking token operations
-
-This ensures Julia credentials stay in sync with the main auth tokens without requiring manual intervention.
+`validToken` (behind `ensureValidToken()`) refreshes an expired or expiring login and writes it back to the same `auth.toml`, so jh and Pkg always share the latest (possibly rotated) refresh token.
 
 ### Command Structure
 

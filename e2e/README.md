@@ -118,33 +118,35 @@ them is still covered by `TestCommandTreeWiring`.
 
 ## Authentication
 
-The `jh` CLI authenticates **only** from its config file `~/.juliahub` — exactly
-as it does after a normal interactive `jh auth login`. The CLI is not modified
+The `jh` CLI authenticates **only** from its stored login — the server in
+`~/.juliahub` and the tokens in the Julia depot's `servers/<server>/auth.toml` —
+exactly as it does after a normal interactive `jh auth login`. The CLI is not modified
 for CI; there is no environment-variable auth path.
 
 For non-interactive/CI use, the **test harness** materializes a throwaway
-`~/.juliahub` inside an isolated `HOME` from credentials the platform exports,
+login (`~/.juliahub` and `.julia/servers/<server>/auth.toml`) inside an isolated `HOME` from credentials the platform exports,
 then runs `jh` against it. This reuses the same credential source the platform
 already uses for its other live test suites (e.g. JuliaHub.jl): a headless login
 produces an `auth.toml`, and the tokens plus server host are exported as env
-vars. The harness translates those into a `~/.juliahub` file and removes
+vars. The harness translates those into that login (and sets `JULIA_DEPOT_PATH` to
+the isolated `.julia`) and removes
 `JULIAHUB_TOKEN`, `JULIAHUB_TOKEN_FILE`, `JULIAHUB_SERVER`, `JULIAHUB_HOST` and `JULIA_PKG_SERVER`
 from the environment `jh` runs with: `jh` itself treats `JULIAHUB_TOKEN` as a
-long-term token that overrides `~/.juliahub`, and the suite exercises the file
+long-term token that overrides the stored login, and the suite exercises the file
 path. `TestAuthTokenFromEnv` covers the environment path separately, passing the
 active id token as `JULIAHUB_TOKEN` with an empty `HOME`.
 
 | Variable                | Read by    | Meaning                                                       |
 | ----------------------- | ---------- | ------------------------------------------------------------- |
-| `JULIAHUB_SERVER`       | harness    | Target host, e.g. `https://nightly.juliahub.dev` (scheme optional). Written as the `server=` line. |
-| `JULIAHUB_ID_TOKEN`     | harness    | OIDC `id_token` from `auth.toml` — written as `id_token=`, used by most `jh` API calls. |
-| `JULIAHUB_TOKEN`        | harness    | OAuth `access_token` from `auth.toml` — written as `access_token=` (optional; falls back to the id token). |
-| `JULIAHUB_REFRESH_TOKEN`| harness    | Optional `refresh_token`; written as `refresh_token=` if present. |
+| `JULIAHUB_SERVER`       | harness    | Target host, e.g. `https://nightly.juliahub.dev` (scheme optional). Written as the `server=` line of `~/.juliahub`. |
+| `JULIAHUB_ID_TOKEN`     | harness    | OIDC `id_token` from `auth.toml` — written as `id_token` in the isolated `auth.toml`, used by most `jh` API calls. |
+| `JULIAHUB_TOKEN`        | harness    | OAuth `access_token` from `auth.toml` — written as `access_token` (optional; falls back to the id token). |
+| `JULIAHUB_REFRESH_TOKEN`| harness    | Optional `refresh_token`; written as `refresh_token` (with JuliaHub's renew `refresh_url`) if present. |
 
 When these are supplied, the harness writes the isolated config and runs `jh`
 with `HOME` pointed at it, so a stale login on the runner cannot interfere and a
-developer's real `~/.juliahub` is never touched. When they are absent, the suite
-falls back to the real `~/.juliahub` (a developer's existing login).
+developer's real login is never touched. When they are absent, the suite
+falls back to the real login (a developer's existing `jh auth login`).
 
 > **Note:** Most `jh` commands send the **`id_token`** as the bearer token (only
 > a few dataset operations use the access token). The platform `auth.toml`
