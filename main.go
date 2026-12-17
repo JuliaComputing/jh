@@ -445,19 +445,32 @@ default is 2 hours. --env KEY=VALUE sets an environment variable in the job
 --nodes, --procs-per-node, --elastic and --min-workers run a distributed job:
 the code runs on the main process, with Distributed.jl workers on the nodes.
 
+--port N exposes an HTTP server the job runs (a web app or an API) at its
+own https:// address, printed when the job is accepted ("jh job status"
+shows it as Link). The server must listen on 0.0.0.0 at that port, which
+must be in 1025-9008, 9010-23399 or 23500-32767. Such a job is submitted under the interactive product that goes
+with --product (standard-interactive for standard-batch) and runs until its
+code exits, its time limit or "jh job kill". --access says who can reach it:
+me (the default: only you, logged in), users (anyone logged in to this
+JuliaHub), password (anyone with the password in $JULIAHUB_JOB_PASSWORD,
+8 to 32 characters) or public (anyone). --dns-prefix NAME serves it at a
+fixed NAME.<apps domain> instead of a random one.
+
 The job name (e.g. jr-abc123xyz) is printed when the job is accepted. --wait
 waits for the job to finish and prints its status; --follow prints its log
 until it finishes. Either way the command exits 1 if the job does not
 complete, and Ctrl+C stops waiting without stopping the job. --json prints
-{"job_name": ...}, or with --wait the finished job's document (as
-"jh job status --json").`,
+{"job_name": ...} (with "url" for --port), or with --wait the finished
+job's document (as "jh job status --json").`,
 	Example: `  jh job submit script.jl
   jh job submit --project=. --cpu=8 --memory=32 --time-limit=4h train.jl
   jh job submit --image="Julia 1.10" script.jl
   jh job submit -e 'using LinearAlgebra; println(norm(rand(1000)))' --follow
   jh job submit --bundle=run1 --command='./run.sh' --results=output --wait
   cat script.jl | jh job submit - --env N=100 --wait
-  jh job submit --nodes=4 --procs-per-node=8 distributed.jl`,
+  jh job submit --nodes=4 --procs-per-node=8 distributed.jl
+  jh job submit --bundle=app --port=8000 --time-limit=unlimited app.jl
+  JULIAHUB_JOB_PASSWORD=... jh job submit --port=8000 --access=password --dns-prefix=mydemo app.jl`,
 	Args: cobra.MaximumNArgs(1),
 	Run: func(cmd *cobra.Command, args []string) {
 		server, err := getServerFromFlagOrConfig(cmd)
@@ -493,6 +506,9 @@ func jobSubmitOptionsFromFlags(f *pflag.FlagSet, args []string) jobSubmitOptions
 	opts.MinWorkers, _ = f.GetInt("min-workers")
 	opts.MinWorkersSet = f.Changed("min-workers")
 	opts.Image, _ = f.GetString("image")
+	opts.Port, _ = f.GetInt("port")
+	opts.Access, _ = f.GetString("access")
+	opts.DNSPrefix, _ = f.GetString("dns-prefix")
 	opts.Alias, _ = f.GetString("name")
 	opts.Env, _ = f.GetStringArray("env")
 	opts.TimeLimit, _ = f.GetString("time-limit")
@@ -3117,6 +3133,9 @@ func init() {
 	jobSubmitCmd.Flags().Int("procs-per-node", 0, "Julia processes per node for a distributed job (default 1)")
 	jobSubmitCmd.Flags().Bool("elastic", false, "Let workers join a distributed job as they become available")
 	jobSubmitCmd.Flags().Int("min-workers", 0, "Workers a distributed job waits for before starting (default: all of them)")
+	jobSubmitCmd.Flags().Int("port", 0, "Expose the HTTP server the job runs on this port at an https:// address")
+	jobSubmitCmd.Flags().String("access", "", "Who can reach the --port: me (default), users, password ($JULIAHUB_JOB_PASSWORD) or public")
+	jobSubmitCmd.Flags().String("dns-prefix", "", "Fixed DNS name for the --port's address (default: a random one)")
 	jobSubmitCmd.Flags().Bool("wait", false, "Wait for the job to finish and print its status")
 	jobSubmitCmd.Flags().BoolP("follow", "f", false, "Print the job's log until it finishes")
 	jobSubmitCmd.Flags().Bool("timestamps", false, "With --follow, prefix log lines with their time and level")
