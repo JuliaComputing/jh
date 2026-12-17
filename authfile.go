@@ -281,16 +281,20 @@ func migrateLegacyLogin(legacy *StoredToken) error {
 	return err
 }
 
-// storeLegacyLogin writes legacy to the auth.toml at path. An existing one
-// holding a login jh can use is left as is, including one written meanwhile
-// by a concurrent migration or Pkg; one jh can't use (unparsable, or expired
-// without a refresh token) is replaced, unless legacy is unusable too.
+// storeLegacyLogin writes legacy to the auth.toml at path, unless an existing
+// one holds a login at least as good (see betterLogin), such as one written
+// meanwhile by a concurrent migration or Pkg. An existing one that is worse
+// (unparsable, without a refresh token where legacy has one, or older) is
+// replaced. One that can't be read is an error, so that ~/.juliahub, the
+// only other copy, is left as it is.
 func storeLegacyLogin(path string, legacy *StoredToken) error {
-	data, exists, usable := authFileState(path, legacy.Server)
+	data, existing, exists, err := readAuthFileLogin(path, legacy.Server)
 	switch {
+	case err != nil:
+		return err
 	case !exists:
 		return writeAuthFileAt(path, legacy.Server, legacy, false)
-	case usable || !loginUsable(legacy):
+	case existing != nil && !betterLogin(legacy, existing):
 		return nil
 	default:
 		// Not over a login saved meanwhile.
@@ -299,19 +303,58 @@ func storeLegacyLogin(path string, legacy *StoredToken) error {
 	}
 }
 
+// readAuthFileLogin reads the auth.toml at path once: its content, its login
+// (nil when it does not parse), and whether it exists. err is set only when
+// it exists but cannot be read.
+func readAuthFileLogin(path, server string) (data string, t *StoredToken, exists bool, err error) {
+	b, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return "", nil, false, nil
+	}
+	if err != nil {
+		return "", nil, true, err
+	}
+	t, perr := parseServerToken(server, path, string(b))
+	if perr != nil {
+		t = nil
+	}
+	return string(b), t, true, nil
+}
+
 // authFileState reads the auth.toml at path and reports whether it exists,
 // and whether it holds a login jh can use or refresh. A file that can't be
 // read is taken as usable, so it is left alone.
 func authFileState(path, server string) (data string, exists, usable bool) {
-	b, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return "", false, false
-	}
+	data, t, exists, err := readAuthFileLogin(path, server)
 	if err != nil {
 		return "", true, true
 	}
-	t, err := parseServerToken(server, path, string(b))
-	return string(b), true, err == nil && loginUsable(t)
+	return data, exists, t != nil && loginUsable(t)
+}
+
+// betterLogin reports whether login a should be kept over b: a usable login
+// over an unusable one, a refreshable one over one without a refresh token
+// (such as a long-term token an older jh run copied from JULIAHUB_TOKEN, which
+// may not even be the user's), and otherwise the one whose token expires
+// later, i.e. was issued or refreshed more recently, so that its refresh
+// token is the one not yet rotated away.
+func betterLogin(a, b *StoredToken) bool {
+	if ua, ub := loginUsable(a), loginUsable(b); ua != ub {
+		return ua
+	}
+	if ra, rb := a.RefreshToken != "", b.RefreshToken != ""; ra != rb {
+		return ra
+	}
+	return tokenExpiry(a) > tokenExpiry(b)
+}
+
+// tokenExpiry is the exp claim of t's access token, or 0.
+func tokenExpiry(t *StoredToken) int64 {
+	claims, err := decodeJWT(t.AccessToken)
+	if err != nil {
+		return 0
+	}
+	return claims.ExpiresAt
 }
 
 // loginUsable reports a login that is unexpired or can be refreshed.

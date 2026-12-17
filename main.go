@@ -104,7 +104,9 @@ func replaceFileIf(path, content string, old *string) (bool, error) {
 
 func writeTokenToConfig(server string, token TokenResponse) error {
 	if err := keepLegacyLogin(server); err != nil {
-		return err
+		// The new login matters more than an older jh's login for another
+		// server, which is lost when ~/.juliahub is rewritten below.
+		fmt.Fprintf(os.Stderr, "Warning: %v; log in to that server again when you next need it.\n", err)
 	}
 	path, err := juliaAuthFilePath(server)
 	if err != nil {
@@ -2452,6 +2454,10 @@ This command is useful for explicitly updating credentials without starting Juli
 		if err := setupJuliaCredentials(); err != nil {
 			fmt.Printf("Failed to setup Julia credentials: %v\n", err)
 			os.Exit(1)
+		}
+		if _, source, _ := tokenFromEnv(); source != "" {
+			fmt.Printf("No Julia credentials were set up: the token from %s is used only by jh\n", source)
+			return
 		}
 		fmt.Println("Julia credentials setup complete")
 	},

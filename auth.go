@@ -165,7 +165,9 @@ func readStoredTokenFile() (*StoredToken, error) {
 		}
 		if !moved {
 			if path, err := juliaAuthFilePath(legacy.Server); err == nil {
-				if _, _, usable := authFileState(path, legacy.Server); usable {
+				// Julia's copy (written by jh run, then refreshed in place) is
+				// the login unless ~/.juliahub's is better, or it can't be read.
+				if _, cur, _, err := readAuthFileLogin(path, legacy.Server); err == nil && cur != nil && !betterLogin(legacy, cur) {
 					return readServerToken(legacy.Server)
 				}
 			}

@@ -89,28 +89,27 @@ func authFileContent(server string, token *StoredToken) (string, error) {
 		refreshURL = deviceRenewURL(server)
 	}
 
-	return fmt.Sprintf(`expires_at = %d
-id_token = %s
-access_token = %s
-refresh_token = %s
-refresh_url = %s
-expires_in = %d
-user_email = %s
-expires = %d
-user_name = %s
-name = %s
-`,
-		claims.ExpiresAt,
-		tomlString(token.IDToken),
-		tomlString(token.AccessToken),
-		tomlString(token.RefreshToken),
-		tomlString(refreshURL),
-		token.ExpiresIn,
-		tomlString(token.Email),
-		claims.ExpiresAt,
-		tomlString(claims.PreferredUsername),
-		tomlString(token.Name),
-	), nil
+	var b strings.Builder
+	fmt.Fprintf(&b, "expires_at = %d\n", claims.ExpiresAt)
+	fmt.Fprintf(&b, "id_token = %s\n", tomlString(token.IDToken))
+	fmt.Fprintf(&b, "access_token = %s\n", tomlString(token.AccessToken))
+	// Pkg refreshes whenever refresh_token and refresh_url are both present
+	// and the login has expired: without a refresh token it would send an
+	// empty bearer to the renew endpoint.
+	if token.RefreshToken != "" {
+		fmt.Fprintf(&b, "refresh_token = %s\n", tomlString(token.RefreshToken))
+		fmt.Fprintf(&b, "refresh_url = %s\n", tomlString(refreshURL))
+	}
+	// Pkg takes the earlier of expires_at and the file's mtime + expires_in:
+	// an expires_in of 0 (unknown) would make the login expire when written.
+	if token.ExpiresIn > 0 {
+		fmt.Fprintf(&b, "expires_in = %d\n", token.ExpiresIn)
+	}
+	fmt.Fprintf(&b, "user_email = %s\n", tomlString(token.Email))
+	fmt.Fprintf(&b, "expires = %d\n", claims.ExpiresAt)
+	fmt.Fprintf(&b, "user_name = %s\n", tomlString(claims.PreferredUsername))
+	fmt.Fprintf(&b, "name = %s\n", tomlString(token.Name))
+	return b.String(), nil
 }
 
 // replaceAuthFileIf writes token to the auth.toml at path only if the file
