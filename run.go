@@ -219,7 +219,7 @@ func setupJuliaCredentials() error {
 	}
 
 	// Get valid token
-	token, err := ensureValidToken()
+	token, err := ensureActiveToken()
 	if err != nil {
 		return fmt.Errorf("authentication required: %w", err)
 	}

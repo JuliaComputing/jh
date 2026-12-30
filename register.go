@@ -345,7 +345,7 @@ func waitForRegistration(client *http.Client, baseURL, idToken, id string, inter
 // registerPackage registers opts.RepoURL in opts.Registry and, unless
 // opts.Wait is false, waits for the outcome.
 func registerPackage(server string, opts registerOptions) error {
-	token, err := ensureValidToken()
+	token, err := ensureValidToken(server)
 	if err != nil {
 		return fmt.Errorf("authentication required: %w", err)
 	}

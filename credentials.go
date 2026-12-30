@@ -83,7 +83,7 @@ const credentialsPath = "/api/v1/sysconfig/credentials"
 
 // fetchCredentials fetches all credentials from the API.
 func fetchCredentials(server string) (*Credentials, error) {
-	token, err := ensureValidToken()
+	token, err := ensureValidToken(server)
 	if err != nil {
 		return nil, fmt.Errorf("authentication required: %w", err)
 	}
@@ -113,7 +113,7 @@ func fetchCredentials(server string) (*Credentials, error) {
 
 // doWriteCredentials marshals payload and sends it with the given method to the credentials endpoint.
 func doWriteCredentials(server, method string, payload interface{}) error {
-	token, err := ensureValidToken()
+	token, err := ensureValidToken(server)
 	if err != nil {
 		return fmt.Errorf("authentication required: %w", err)
 	}

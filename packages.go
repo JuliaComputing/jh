@@ -689,7 +689,7 @@ func buildGraphQLPackageVariables(search string, limit, offset int, registryIDs 
 }
 
 func fetchGraphQLPackages(server, search string, limit, offset int, registryIDs []int) ([]Package, error) {
-	token, err := ensureValidToken()
+	token, err := ensureValidToken(server)
 	if err != nil {
 		return nil, fmt.Errorf("authentication required: %w", err)
 	}
@@ -727,7 +727,7 @@ func fetchGraphQLPackages(server, search string, limit, offset int, registryIDs 
 }
 
 func fetchGraphQLPackageCount(server, search string, registryIDs []int) (int, error) {
-	token, err := ensureValidToken()
+	token, err := ensureValidToken(server)
 	if err != nil {
 		return 0, fmt.Errorf("authentication required: %w", err)
 	}
@@ -987,7 +987,7 @@ func fetchPackageDocs(server, packageName, registryName string) (*PackageDocsRes
 
 	docsURL := fmt.Sprintf("https://%s/docs/%s/%s/stable/pkg.json", server, targetRegistry, packageName)
 
-	token, err := ensureValidToken()
+	token, err := ensureValidToken(server)
 	if err != nil {
 		return nil, "", fmt.Errorf("authentication required: %w", err)
 	}

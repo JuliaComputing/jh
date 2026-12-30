@@ -72,7 +72,7 @@ type UserInfoResponse struct {
 }
 
 func getUserInfo(server string) (*UserInfo, error) {
-	token, err := ensureValidToken()
+	token, err := ensureValidToken(server)
 	if err != nil {
 		return nil, fmt.Errorf("authentication required: %w", err)
 	}
@@ -221,7 +221,7 @@ type AdminGroup struct {
 }
 
 func listGroups(server string) error {
-	token, err := ensureValidToken()
+	token, err := ensureValidToken(server)
 	if err != nil {
 		return fmt.Errorf("authentication required: %w", err)
 	}
@@ -284,7 +284,7 @@ func parseAdminGroups(body []byte) ([]AdminGroup, error) {
 }
 
 func listGroupsGQL(server string) error {
-	token, err := ensureValidToken()
+	token, err := ensureValidToken(server)
 	if err != nil {
 		return fmt.Errorf("authentication required: %w", err)
 	}
@@ -347,7 +347,7 @@ type UsersGQLResponse struct {
 }
 
 func listUsersGQL(server string) error {
-	token, err := ensureValidToken()
+	token, err := ensureValidToken(server)
 	if err != nil {
 		return fmt.Errorf("authentication required: %w", err)
 	}
@@ -401,7 +401,7 @@ func listUsersGQL(server string) error {
 }
 
 func listUsers(server string, verbose bool) error {
-	token, err := ensureValidToken()
+	token, err := ensureValidToken(server)
 	if err != nil {
 		return fmt.Errorf("authentication required: %w", err)
 	}

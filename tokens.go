@@ -37,7 +37,7 @@ func formatTimestamp(dateStr string) string {
 }
 
 func listTokens(server string, verbose bool) error {
-	token, err := ensureValidToken()
+	token, err := ensureValidToken(server)
 	if err != nil {
 		return fmt.Errorf("authentication required: %w", err)
 	}

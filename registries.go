@@ -32,7 +32,7 @@ func pluralize(count int, singular, plural string) string {
 
 // fetchRegistries fetches all registries from the API.
 func fetchRegistries(server string) ([]Registry, error) {
-	token, err := ensureValidToken()
+	token, err := ensureValidToken(server)
 	if err != nil {
 		return nil, fmt.Errorf("authentication required: %w", err)
 	}
@@ -171,7 +171,7 @@ func listRegistries(server string, verbose bool) error {
 }
 
 func getRegistryConfig(server, name string) error {
-	token, err := ensureValidToken()
+	token, err := ensureValidToken(server)
 	if err != nil {
 		return fmt.Errorf("authentication required: %w", err)
 	}
@@ -232,7 +232,7 @@ func readRegistryPayload(filePath string) (map[string]interface{}, error) {
 }
 
 func submitRegistry(server string, payload map[string]interface{}, operation string) error {
-	token, err := ensureValidToken()
+	token, err := ensureValidToken(server)
 	if err != nil {
 		return fmt.Errorf("authentication required: %w", err)
 	}
@@ -366,7 +366,7 @@ func putRegistryPermissions(server, idToken, uuid string, perms []RegistryPermis
 }
 
 func listRegistryPermissions(server, name string) error {
-	token, err := ensureValidToken()
+	token, err := ensureValidToken(server)
 	if err != nil {
 		return fmt.Errorf("authentication required: %w", err)
 	}
@@ -400,7 +400,7 @@ func setRegistryPermission(server, name, user, group, privilege string) error {
 	if privilege != "download" && privilege != "register" {
 		return fmt.Errorf("privilege must be 'download' or 'register'")
 	}
-	token, err := ensureValidToken()
+	token, err := ensureValidToken(server)
 	if err != nil {
 		return fmt.Errorf("authentication required: %w", err)
 	}
@@ -452,7 +452,7 @@ func setRegistryPermission(server, name, user, group, privilege string) error {
 }
 
 func removeRegistryPermission(server, name, user, group string) error {
-	token, err := ensureValidToken()
+	token, err := ensureValidToken(server)
 	if err != nil {
 		return fmt.Errorf("authentication required: %w", err)
 	}
@@ -497,7 +497,7 @@ func removeRegistryPermission(server, name, user, group string) error {
 }
 
 func getRegistrator(server, name string) error {
-	token, err := ensureValidToken()
+	token, err := ensureValidToken(server)
 	if err != nil {
 		return fmt.Errorf("authentication required: %w", err)
 	}
@@ -517,7 +517,7 @@ func getRegistrator(server, name string) error {
 }
 
 func setRegistrator(server, name, filePath string) error {
-	token, err := ensureValidToken()
+	token, err := ensureValidToken(server)
 	if err != nil {
 		return fmt.Errorf("authentication required: %w", err)
 	}

@@ -209,7 +209,7 @@ func removeGreeter(widgets []layoutWidget) ([]layoutWidget, int) {
 // endpoint and returns the response body on 200. Error messages name the URL
 // so that a removed or moved endpoint is diagnosable from the CLI output.
 func layoutRequest(server, method string, body io.Reader, permissionErr string) ([]byte, error) {
-	token, err := ensureValidToken()
+	token, err := ensureValidToken(server)
 	if err != nil {
 		return nil, fmt.Errorf("authentication required — run 'jh auth login' first")
 	}

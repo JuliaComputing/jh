@@ -263,9 +263,9 @@ func TestEnsureValidTokenRefreshesAuthFile(t *testing.T) {
 	if err := writeConfigFile("jh.example.com"); err != nil {
 		t.Fatal(err)
 	}
-	tok, err := ensureValidToken()
+	tok, err := ensureActiveToken()
 	if err != nil || tok.IDToken != newIDT || tok.RefreshToken != "rotated" {
-		t.Fatalf("ensureValidToken = %+v, %v", tok, err)
+		t.Fatalf("ensureActiveToken = %+v, %v", tok, err)
 	}
 	data, err := os.ReadFile(filepath.Join(depot, "servers", "jh.example.com", "auth.toml"))
 	if err != nil || !strings.Contains(string(data), `refresh_token = "rotated"`) || !strings.Contains(string(data), `id_token = "`+newIDT+`"`) {
@@ -325,9 +325,9 @@ func TestEnsureValidTokenUsesLoginRotatedMeanwhile(t *testing.T) {
 	if err := writeConfigFile("jh.example.com"); err != nil {
 		t.Fatal(err)
 	}
-	tok, err := ensureValidToken()
+	tok, err := ensureActiveToken()
 	if err != nil || tok.RefreshToken != "by-pkg" {
-		t.Errorf("ensureValidToken = %+v, %v; want Pkg's login", tok, err)
+		t.Errorf("ensureActiveToken = %+v, %v; want Pkg's login", tok, err)
 	}
 }
 
@@ -368,9 +368,9 @@ func TestEnsureValidTokenRenewServerError(t *testing.T) {
 	if err := writeConfigFile("jh.example.com"); err != nil {
 		t.Fatal(err)
 	}
-	tok, err := ensureValidToken()
+	tok, err := ensureActiveToken()
 	if err != nil || tok.RefreshToken != "by-pkg" {
-		t.Errorf("ensureValidToken = %+v, %v; want Pkg's login", tok, err)
+		t.Errorf("ensureActiveToken = %+v, %v; want Pkg's login", tok, err)
 	}
 
 	// Not jh's own renew URL: no dex retry (dex may refuse another client's
@@ -444,8 +444,8 @@ func TestEnsureValidTokenChecksSavableFirst(t *testing.T) {
 	old := chmodFile
 	chmodFile = func(string, os.FileMode) error { return os.ErrPermission }
 	t.Cleanup(func() { chmodFile = old })
-	if _, err := ensureValidToken(); err == nil || !strings.Contains(err.Error(), path) {
-		t.Errorf("ensureValidToken: %v; want an error naming %s", err, path)
+	if _, err := ensureActiveToken(); err == nil || !strings.Contains(err.Error(), path) {
+		t.Errorf("ensureActiveToken: %v; want an error naming %s", err, path)
 	}
 
 }
@@ -593,8 +593,8 @@ func TestEnsureValidTokenIgnoresOtherServerAfterFailure(t *testing.T) {
 	if err := writeConfigFile("jh.example.com"); err != nil {
 		t.Fatal(err)
 	}
-	if tok, err := ensureValidToken(); err == nil {
-		t.Errorf("ensureValidToken = %+v; want the refusal, not other.example.com's login", tok)
+	if tok, err := ensureActiveToken(); err == nil {
+		t.Errorf("ensureActiveToken = %+v; want the refusal, not other.example.com's login", tok)
 	}
 }
 

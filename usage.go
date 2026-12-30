@@ -104,7 +104,7 @@ func printJobUsage(w io.Writer, server string, usage JobUsage) {
 }
 
 func showJobUsage(server string, asJSON bool) error {
-	token, err := ensureValidToken()
+	token, err := ensureValidToken(server)
 	if err != nil {
 		return fmt.Errorf("authentication required: %w", err)
 	}
