@@ -407,7 +407,7 @@ The CLI provides seamless Git integration with JuliaHub authentication through t
 - **Clone**: `jh clone [username/]project` - resolves project names to UUIDs and clones with authentication
   - Format: `jh clone username/project` or `jh clone project` (defaults to logged-in user)
 - **Push/Fetch/Pull**: `jh push/fetch/pull [args...]` - wraps Git commands with authentication headers
-- **Authentication**: Uses `http.extraHeader="Authorization: Bearer <id_token>"` for Git operations
+- **Authentication**: Uses `http.https://<server>/.extraHeader="Authorization: Bearer <id_token>"` (`gitAuthConfig`) for Git operations, so git sends the token to that server only, never to another remote
 - **Argument passthrough**: All Git arguments are passed through to underlying commands
 - **Folder naming**: Clone automatically renames UUID folders to project names
 - **Conflict resolution**: Handles folder naming conflicts with automatic numbering
@@ -530,7 +530,7 @@ jh run setup
 - Julia auth files use atomic writes (temp file + rename) to prevent corruption
 - Julia credentials respect `JULIA_DEPOT_PATH` environment variable (uses first path if multiple are specified)
 - Julia credentials are automatically updated after login and token refresh
-- Git commands use `http.extraHeader` for authentication and pass through all arguments
+- Git commands use `http.https://<server>/.extraHeader` for authentication and pass through all arguments
 - Git credential helper provides seamless authentication for standard Git commands
 - Multi-server authentication handled automatically via credential helper
 - Project filtering supports `--user` parameter for showing specific user's projects or own projects; `jh project list --page N` fetches the Nth page of 100 (one page per invocation: a single Projects request, or two on a server that rejects the 26.4+ document)
