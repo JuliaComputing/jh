@@ -63,6 +63,13 @@ func findProjectByUserAndName(server string, token *StoredToken, userID int64, u
 	return matchedProject.ID, nil
 }
 
+// gitAuthConfig is the git -c setting that authenticates git's requests to
+// server. It names the server, so that git doesn't send the token to another
+// host, such as a remote on GitHub.
+func gitAuthConfig(server string, token *StoredToken) string {
+	return fmt.Sprintf("http.https://%s/.extraHeader=Authorization: Bearer %s", server, token.IDToken)
+}
+
 // cloneProject clones a project using git with authorization
 func cloneProject(server, projectIdentifier, localPath string) error {
 	token, err := ensureValidToken(server)
@@ -97,14 +104,11 @@ func cloneProject(server, projectIdentifier, localPath string) error {
 	// Construct the Git URL
 	gitURL := fmt.Sprintf("https://%s/git/projects/%s", server, projectUUID)
 
-	// Prepare the git clone command with authorization header
-	authHeader := fmt.Sprintf("Authorization: Bearer %s", token.IDToken)
-
 	var cmd *exec.Cmd
 	if localPath != "" {
-		cmd = exec.Command("git", "-c", fmt.Sprintf("http.extraHeader=%s", authHeader), "clone", gitURL, localPath)
+		cmd = exec.Command("git", "-c", gitAuthConfig(server, token), "clone", gitURL, localPath)
 	} else {
-		cmd = exec.Command("git", "-c", fmt.Sprintf("http.extraHeader=%s", authHeader), "clone", gitURL)
+		cmd = exec.Command("git", "-c", gitAuthConfig(server, token), "clone", gitURL)
 	}
 
 	// Set up command output
@@ -186,11 +190,8 @@ func pushProject(server string, args []string) error {
 		return fmt.Errorf("authentication required: %w", err)
 	}
 
-	// Prepare the git push command with authorization header
-	authHeader := fmt.Sprintf("Authorization: Bearer %s", token.IDToken)
-
 	// Build the git command with auth header and all passed arguments
-	gitArgs := []string{"-c", fmt.Sprintf("http.extraHeader=%s", authHeader), "push"}
+	gitArgs := []string{"-c", gitAuthConfig(server, token), "push"}
 	gitArgs = append(gitArgs, args...)
 
 	cmd := exec.Command("git", gitArgs...)
@@ -221,11 +222,8 @@ func fetchProject(server string, args []string) error {
 		return fmt.Errorf("authentication required: %w", err)
 	}
 
-	// Prepare the git fetch command with authorization header
-	authHeader := fmt.Sprintf("Authorization: Bearer %s", token.IDToken)
-
 	// Build the git command with auth header and all passed arguments
-	gitArgs := []string{"-c", fmt.Sprintf("http.extraHeader=%s", authHeader), "fetch"}
+	gitArgs := []string{"-c", gitAuthConfig(server, token), "fetch"}
 	gitArgs = append(gitArgs, args...)
 
 	cmd := exec.Command("git", gitArgs...)
@@ -256,11 +254,8 @@ func pullProject(server string, args []string) error {
 		return fmt.Errorf("authentication required: %w", err)
 	}
 
-	// Prepare the git pull command with authorization header
-	authHeader := fmt.Sprintf("Authorization: Bearer %s", token.IDToken)
-
 	// Build the git command with auth header and all passed arguments
-	gitArgs := []string{"-c", fmt.Sprintf("http.extraHeader=%s", authHeader), "pull"}
+	gitArgs := []string{"-c", gitAuthConfig(server, token), "pull"}
 	gitArgs = append(gitArgs, args...)
 
 	cmd := exec.Command("git", gitArgs...)

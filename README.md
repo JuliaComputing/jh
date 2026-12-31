@@ -233,6 +233,8 @@ go build -o jh .
 - `jh fetch [git-args...]` - Fetch with authentication
 - `jh pull [git-args...]` - Pull with authentication
 
+`push`, `fetch` and `pull` send your login to the active server only (or the one given with `-s`). With a remote on any other host they run as plain `git` does.
+
 ### Julia Integration
 
 - `jh julia install` - Install Julia programming language
