@@ -1607,7 +1607,7 @@ func fetchJobAppURL(c *jobClient, jobName string) string {
 }
 
 func showJobNodes(server string, asJSON bool) error {
-	token, err := ensureValidToken()
+	token, err := ensureValidToken(server)
 	if err != nil {
 		return fmt.Errorf("authentication required: %w", err)
 	}
@@ -1628,7 +1628,7 @@ func showJobNodes(server string, asJSON bool) error {
 }
 
 func showJobImages(server, product string, asJSON bool) error {
-	token, err := ensureValidToken()
+	token, err := ensureValidToken(server)
 	if err != nil {
 		return fmt.Errorf("authentication required: %w", err)
 	}

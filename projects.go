@@ -296,7 +296,7 @@ func listProjects(server string, userFilter string, userFilterProvided bool, pag
 		return fmt.Errorf("--page must be 1 or greater, got %d", page)
 	}
 
-	token, err := ensureValidToken()
+	token, err := ensureValidToken(server)
 	if err != nil {
 		return fmt.Errorf("authentication required: %w", err)
 	}

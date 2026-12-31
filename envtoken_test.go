@@ -214,13 +214,13 @@ func TestEnsureValidTokenFromEnv(t *testing.T) {
 
 	valid := longTermJWT(t, "https://jh.example.com/dex", time.Now().Add(time.Hour))
 	t.Setenv(envToken, valid)
-	tok, err := ensureValidToken()
+	tok, err := ensureActiveToken()
 	if err != nil || tok.IDToken != valid {
 		t.Fatalf("valid env token: %+v, %v", tok, err)
 	}
 
 	t.Setenv(envToken, longTermJWT(t, "https://jh.example.com/dex", time.Now().Add(-time.Hour)))
-	_, err = ensureValidToken()
+	_, err = ensureActiveToken()
 	if err == nil || !strings.Contains(err.Error(), "JULIAHUB_TOKEN environment variable expired at") ||
 		!strings.Contains(err.Error(), "long-term token") {
 		t.Errorf("expired env token: %v", err)
@@ -239,7 +239,7 @@ func TestEnsureValidTokenStoredWithoutRefresh(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, ".juliahub"), []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err := ensureValidToken()
+	_, err := ensureActiveToken()
 	if err == nil || !strings.Contains(err.Error(), "no refresh token available") || !strings.Contains(err.Error(), "--with-token") {
 		t.Errorf("got %v", err)
 	}
@@ -251,13 +251,13 @@ func TestNoValidTokenErrors(t *testing.T) {
 
 	// An expired env token cannot be refreshed: final, not retryable.
 	t.Setenv(envToken, longTermJWT(t, "https://jh.example.com/dex", time.Now().Add(-time.Hour)))
-	if _, err := ensureValidToken(); !isNoValidToken(err) {
+	if _, err := ensureActiveToken(); !isNoValidToken(err) {
 		t.Errorf("expired env token: isNoValidToken(%v) = false", err)
 	}
 
 	// A valid env token the server rejected cannot be replaced either.
 	t.Setenv(envToken, longTermJWT(t, "https://jh.example.com/dex", time.Now().Add(time.Hour)))
-	_, err := refreshRejectedToken()
+	_, err := refreshRejectedToken("jh.example.com")
 	if !isNoValidToken(err) || !strings.Contains(err.Error(), "rejected the token from") {
 		t.Errorf("rejected env token: %v", err)
 	}
@@ -265,7 +265,7 @@ func TestNoValidTokenErrors(t *testing.T) {
 	// A stored login that can't be read is not final: Pkg may be replacing
 	// auth.toml.
 	t.Setenv(envToken, "")
-	if _, err := ensureValidToken(); err == nil || isNoValidToken(err) {
+	if _, err := ensureActiveToken(); err == nil || isNoValidToken(err) {
 		t.Errorf("no auth.toml: %v; want a retryable error", err)
 	}
 }
@@ -298,8 +298,8 @@ func TestLoginWithToken(t *testing.T) {
 		t.Errorf("auth.toml:\n%s", auth)
 	}
 	// The stored token is used as is, without a refresh.
-	if tok, err := ensureValidToken(); err != nil || tok.IDToken != jwt {
-		t.Errorf("ensureValidToken after --with-token: %+v, %v", tok, err)
+	if tok, err := ensureActiveToken(); err != nil || tok.IDToken != jwt {
+		t.Errorf("ensureActiveToken after --with-token: %+v, %v", tok, err)
 	}
 
 	// An explicit server wins over the issuer.

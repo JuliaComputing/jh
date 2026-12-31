@@ -253,7 +253,7 @@ func resolveScanInputs(path, projectOverride string, noProject bool) (ScanInputs
 // submitManifestScan POSTs the manifest (and optional Project.toml) to the
 // backend and returns the server-assigned run_uuid.
 func submitManifestScan(server, toolID string, inputs ScanInputs) (string, error) {
-	token, err := ensureValidToken()
+	token, err := ensureValidToken(server)
 	if err != nil {
 		return "", fmt.Errorf("authentication required: %w", err)
 	}
@@ -311,7 +311,7 @@ func submitManifestScan(server, toolID string, inputs ScanInputs) (string, error
 }
 
 func fetchManifestScanStatus(server, runUUID string) (*ManifestScanStatus, error) {
-	token, err := ensureValidToken()
+	token, err := ensureValidToken(server)
 	if err != nil {
 		return nil, fmt.Errorf("authentication required: %w", err)
 	}
@@ -333,7 +333,7 @@ func fetchManifestScanStatus(server, runUUID string) (*ManifestScanStatus, error
 // fetchManifestScanResults retrieves the scan results. When wantCSV is true the
 // Accept header asks for text/csv; otherwise JSON is returned.
 func fetchManifestScanResults(server, runUUID string, wantCSV bool) ([]byte, error) {
-	token, err := ensureValidToken()
+	token, err := ensureValidToken(server)
 	if err != nil {
 		return nil, fmt.Errorf("authentication required: %w", err)
 	}

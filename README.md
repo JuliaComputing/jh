@@ -355,7 +355,7 @@ Search the Julia packages indexed on JuliaHub. Every subcommand takes `--json`, 
 
 Default server: `juliahub.com`
 
-Commands use the active server's login; `jh auth login -s <server>` logs in to a server and makes it the active one.
+Commands go to the active server unless `--server` / `-s` names another, and always use the login for the server they go to; a login is never sent to a different server. `jh auth login -s <server>` logs in to a server and makes it the active one; logins to other servers are kept.
 
 ### Non-interactive use (CI)
 
@@ -367,7 +367,7 @@ In CI, give `jh` a JuliaHub **long-term token** through the environment instead 
 | `JULIAHUB_TOKEN_FILE` | Path to `token.toml` (or to a file holding the token), e.g. a GitLab "file" CI variable. `JULIAHUB_TOKEN` wins if both are set |
 | `JULIAHUB_SERVER` | The server the token is for, e.g. `juliahub.example.com` (`JULIAHUB_HOST` also works; `JULIAHUB_SERVER` wins). Default: the token's issuer, else `JULIA_PKG_SERVER` (unless it is `pkg.julialang.org`) |
 
-A token in the environment takes precedence over the stored login, which is then not read and never replaced, and works with every command. It is only for `jh` itself and is never written anywhere: `jh run` and `jh run setup` warn that it is not passed to Julia, which uses the stored login in `<depot>/servers/<server>/auth.toml` if there is one. `jh auth status` shows where the token came from. Long-term tokens are not refreshed: when one expires, `jh` says so and a new token is needed.
+A token in the environment takes precedence over the stored login, which is then not read and never replaced, and works with every command. It is only sent to the server it is for: a command with `-s` naming a different server fails. When the token's issuer is not the server itself (for example, servers that sign in through `auth.juliahub.com`), set `JULIAHUB_SERVER`. It is only for `jh` itself and is never written anywhere: `jh run` and `jh run setup` warn that it is not passed to Julia, which uses the stored login in `<depot>/servers/<server>/auth.toml` if there is one. `jh auth status` shows where the token came from. Long-term tokens are not refreshed: when one expires, `jh` says so and a new token is needed.
 
 ```bash
 export JULIAHUB_SERVER=juliahub.example.com

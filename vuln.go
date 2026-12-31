@@ -35,7 +35,7 @@ type PackageVulnerability struct {
 }
 
 func fetchVulnerabilities(server, packageName, version string) ([]PackageVulnerability, error) {
-	token, err := ensureValidToken()
+	token, err := ensureValidToken(server)
 	if err != nil {
 		return nil, fmt.Errorf("authentication required: %w", err)
 	}
@@ -59,7 +59,7 @@ func fetchVulnerabilities(server, packageName, version string) ([]PackageVulnera
 }
 
 func fetchLatestVersion(server, registry, packageName string) (string, error) {
-	token, err := ensureValidToken()
+	token, err := ensureValidToken(server)
 	if err != nil {
 		return "", fmt.Errorf("authentication required: %w", err)
 	}

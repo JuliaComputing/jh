@@ -665,7 +665,7 @@ func newJobClient(server string) *jobClient {
 			if refresh {
 				get = refreshRejectedToken
 			}
-			t, err := get()
+			t, err := get(server)
 			if err != nil {
 				return "", fmt.Errorf("authentication required: %w", err)
 			}

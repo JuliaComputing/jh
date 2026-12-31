@@ -208,7 +208,7 @@ func newJobHTTPClient() *http.Client {
 }
 
 func listJobResults(server, jobName string, all, asJSON bool) error {
-	token, err := ensureValidToken()
+	token, err := ensureValidToken(server)
 	if err != nil {
 		return fmt.Errorf("authentication required: %w", err)
 	}
@@ -478,7 +478,7 @@ func planJobDownloads(job *JobDetails, fileType, fileName, output string) ([]job
 }
 
 func downloadJobResults(server, jobName, fileName, output, fileType string, force bool) error {
-	token, err := ensureValidToken()
+	token, err := ensureValidToken(server)
 	if err != nil {
 		return fmt.Errorf("authentication required: %w", err)
 	}

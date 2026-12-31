@@ -65,7 +65,7 @@ func findProjectByUserAndName(server string, token *StoredToken, userID int64, u
 
 // cloneProject clones a project using git with authorization
 func cloneProject(server, projectIdentifier, localPath string) error {
-	token, err := ensureValidToken()
+	token, err := ensureValidToken(server)
 	if err != nil {
 		return fmt.Errorf("authentication required: %w", err)
 	}
@@ -181,7 +181,7 @@ func pushProject(server string, args []string) error {
 		return err
 	}
 
-	token, err := ensureValidToken()
+	token, err := ensureValidToken(server)
 	if err != nil {
 		return fmt.Errorf("authentication required: %w", err)
 	}
@@ -216,7 +216,7 @@ func fetchProject(server string, args []string) error {
 		return err
 	}
 
-	token, err := ensureValidToken()
+	token, err := ensureValidToken(server)
 	if err != nil {
 		return fmt.Errorf("authentication required: %w", err)
 	}
@@ -251,7 +251,7 @@ func pullProject(server string, args []string) error {
 		return err
 	}
 
-	token, err := ensureValidToken()
+	token, err := ensureValidToken(server)
 	if err != nil {
 		return fmt.Errorf("authentication required: %w", err)
 	}
@@ -348,7 +348,7 @@ func gitCredentialGet() error {
 	}
 
 	// Server matches, ensure we have a valid token
-	token, err := ensureValidToken()
+	token, err := ensureValidToken(requestedServer)
 	if err != nil {
 		return fmt.Errorf("authentication required: %w", err)
 	}

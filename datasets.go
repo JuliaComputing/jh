@@ -98,7 +98,7 @@ func (ct *CustomTime) UnmarshalJSON(b []byte) error {
 }
 
 func listDatasets(server string) error {
-	token, err := ensureValidToken()
+	token, err := ensureValidToken(server)
 	if err != nil {
 		return fmt.Errorf("authentication required: %w", err)
 	}
@@ -334,7 +334,7 @@ func resolveDatasetIdentifier(server, identifier string, token *StoredToken) (st
 }
 
 func downloadDataset(server, datasetIdentifier, version, localPath string) error {
-	token, err := ensureValidToken()
+	token, err := ensureValidToken(server)
 	if err != nil {
 		return fmt.Errorf("authentication required: %w", err)
 	}
@@ -448,7 +448,7 @@ func downloadDataset(server, datasetIdentifier, version, localPath string) error
 }
 
 func statusDataset(server, datasetIdentifier, version string) error {
-	token, err := ensureValidToken()
+	token, err := ensureValidToken(server)
 	if err != nil {
 		return fmt.Errorf("authentication required: %w", err)
 	}
@@ -529,7 +529,7 @@ func statusDataset(server, datasetIdentifier, version string) error {
 }
 
 func uploadDataset(server, datasetID, filePath string, isNew bool) error {
-	token, err := ensureValidToken()
+	token, err := ensureValidToken(server)
 	if err != nil {
 		return fmt.Errorf("authentication required: %w", err)
 	}

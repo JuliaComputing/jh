@@ -438,7 +438,7 @@ func postSearchWithToken(client *http.Client, baseURL string, kind searchKind, t
 func postSearch(baseURL string, kind searchKind, body any) (searchResponse, error) {
 	var bearer string
 	if isLocalSearchBaseURL(baseURL) {
-		token, err := ensureValidToken()
+		token, err := ensureActiveToken()
 		switch {
 		case err == nil && !searchTokenAllowed(baseURL):
 			fmt.Fprintf(os.Stderr, "note: not sending the stored JuliaHub token over plain http to %s; the request goes out unauthenticated\n", baseURL)
@@ -479,7 +479,7 @@ func loginMatchesServer(loginServer, host string) bool {
 		return false
 	}
 	login := normalizeServer(loginServer)
-	return login == host || login == "auth."+host
+	return strings.EqualFold(login, host) || strings.EqualFold(login, "auth."+host)
 }
 
 // chooseToken is the decision behind tokenForServer: the ID token of the
@@ -508,8 +508,12 @@ var (
 // tokenForServer returns the token to send to host (possibly none), printing
 // chooseToken's note to stderr at most once per process.
 func tokenForServer(host string) string {
-	stored, readErr := readStoredToken()
-	token, note := chooseToken(host, stored, readErr, ensureValidToken)
+	stored, readErr := readStoredTokenFor(host)
+	if readErr != nil {
+		// Not logged in to host: chooseToken says which server the login is for.
+		stored, readErr = readStoredToken()
+	}
+	token, note := chooseToken(host, stored, readErr, func() (*StoredToken, error) { return ensureValidToken(host) })
 	if note != "" {
 		tokenNotesMu.Lock()
 		if !tokenNotes[note] {

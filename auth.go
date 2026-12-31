@@ -144,6 +144,37 @@ func readStoredToken() (*StoredToken, error) {
 	return readStoredTokenFile()
 }
 
+// readStoredTokenFor returns the token to send to server: the one set in the
+// environment if any, else the stored login for server. A token for another
+// server is an error, never returned: server must not receive it.
+func readStoredTokenFor(server string) (*StoredToken, error) {
+	if t, ok, err := storedTokenFromEnv(); ok {
+		if err != nil {
+			return nil, err
+		}
+		if !loginMatchesServer(t.Server, server) {
+			return nil, &noValidTokenError{fmt.Errorf("the token from %s is for %s, not %s; if it is for %s, set %s=%s", t.Source, t.Server, server, server, envServer, server)}
+		}
+		return t, nil
+	}
+	configured, err := readConfigFileServer()
+	if err != nil {
+		return nil, err
+	}
+	if loginMatchesServer(configured, server) {
+		// Reads the login as it was saved (and migrates one from an older jh).
+		t, err := readStoredTokenFile()
+		if err != nil {
+			return nil, err
+		}
+		// ~/.juliahub may have changed since it was read above.
+		if loginMatchesServer(t.Server, server) {
+			return t, nil
+		}
+	}
+	return readServerToken(server)
+}
+
 // readStoredTokenFile reads the stored login for the server in ~/.juliahub,
 // from that server's auth.toml in the Julia depot. A login that an older jh
 // stored in ~/.juliahub itself is first moved there.
@@ -623,22 +654,32 @@ func isNoValidToken(err error) bool {
 	return errors.As(err, &e)
 }
 
-// ensureValidToken returns the stored token, refreshed when it has expired
-// or expires within tokenRefreshMargin.
-func ensureValidToken() (*StoredToken, error) {
-	return validToken(false)
+// ensureValidToken returns the token to send to server (see
+// readStoredTokenFor), refreshed when it has expired or expires within
+// tokenRefreshMargin.
+func ensureValidToken(server string) (*StoredToken, error) {
+	return validToken(func() (*StoredToken, error) { return readStoredTokenFor(server) }, false)
 }
 
-// refreshRejectedToken returns a newly refreshed token, whatever the stored
+// ensureActiveToken is ensureValidToken for the active server, whichever that
+// is. Only for commands about the active login itself: a request to a server
+// takes its token from ensureValidToken.
+func ensureActiveToken() (*StoredToken, error) {
+	return validToken(readStoredToken, false)
+}
+
+// refreshRejectedToken returns a newly refreshed token for server, whatever the stored
 // token's expiry says: the server has rejected the stored one (a 401), as it
 // does when its clock is ahead of ours. A token without a refresh token
 // cannot be replaced.
-func refreshRejectedToken() (*StoredToken, error) {
-	return validToken(true)
+func refreshRejectedToken(server string) (*StoredToken, error) {
+	return validToken(func() (*StoredToken, error) { return readStoredTokenFor(server) }, true)
 }
 
-func validToken(force bool) (*StoredToken, error) {
-	storedToken, err := readStoredToken()
+// validToken returns the token that read gives, refreshed if needed (or, with
+// force, in any case).
+func validToken(read func() (*StoredToken, error), force bool) (*StoredToken, error) {
+	storedToken, err := read()
 	if err != nil {
 		if _, ok, _ := storedTokenFromEnv(); ok {
 			return nil, &noValidTokenError{fmt.Errorf("failed to read the token: %w", err)}
@@ -685,7 +726,7 @@ func validToken(force bool) (*StoredToken, error) {
 	if err != nil {
 		// Pkg or another jh may have rotated the shared refresh token first:
 		// use the login it saved.
-		if current, rerr := readStoredToken(); rerr == nil && current.Source == "" &&
+		if current, rerr := read(); rerr == nil && current.Source == "" &&
 			strings.EqualFold(current.Server, storedToken.Server) &&
 			current.RefreshToken != storedToken.RefreshToken {
 			if exp, _ := isTokenExpired(current.AccessToken, current.ExpiresIn); !exp {
@@ -754,7 +795,7 @@ func formatTokenInfo(token *StoredToken) string {
 
 func authEnvCommand() error {
 	// Ensure we have a valid token (login if needed, refresh if possible)
-	token, err := ensureValidToken()
+	token, err := ensureActiveToken()
 	if err != nil {
 		return fmt.Errorf("failed to ensure valid token: %w", err)
 	}
